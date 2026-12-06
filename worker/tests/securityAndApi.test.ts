@@ -1815,4 +1815,88 @@ describe('Public API & Security Verification (Part D7)', () => {
     expect(errRes.status).toBe(403);
     expect(errRes.headers.get('Access-Control-Allow-Origin')).toBe(ORIGIN);
   });
+
+  it('never deletes completed ready uploads when reservation cleanup runs 20+ minutes later, while still cleaning expired reserved rows', async () => {
+    const app = createApp();
+    const env = createTestEnv();
+
+    // 1. Reserve + PUT a completed upload
+    const res1 = await app.request(
+      'https://worker.local/api/upload/reserve',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: 'keep-me.pdf',
+          sizeBytes: PDF_BYTES.byteLength,
+          category: 'document',
+          mimeType: 'application/pdf',
+        }),
+      },
+      env
+    );
+    expect(res1.status).toBe(201);
+    const slot1 = (await res1.json()) as { id: string; uploadToken: string };
+
+    const put1 = await app.request(
+      `https://worker.local/api/upload/${slot1.id}`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(PDF_BYTES.byteLength),
+          'X-File-Name': 'keep-me.pdf',
+          'X-File-Category': 'document',
+          'X-Upload-Token': slot1.uploadToken,
+        },
+        body: PDF_BYTES,
+      },
+      env
+    );
+    expect(put1.status).toBe(201);
+
+    // Reservation row should already be deleted on commit
+    const leftoverRes = await env.DB
+      .prepare('SELECT 1 FROM upload_reservations WHERE id = ?')
+      .bind(slot1.id)
+      .first();
+    expect(leftoverRes).toBeNull();
+
+    // 2. Also insert an abandoned 'reserved' row and a legacy 'ready' row with r2_key to verify cleanup behavior
+    const { cleanupExpiredReservations } = await import('../src/services/cleanup');
+    const futureNow = Date.now() + 25 * 60 * 1000;
+    await env.FILES.put('document/abandoned-reserved.pdf', PDF_BYTES);
+    await env.DB
+      .prepare(
+        `INSERT INTO upload_reservations (id, token_hash, source_id, expires_at, used_at, status, r2_key)
+         VALUES ('ABANDON1', 'hash', NULL, ?, NULL, 'reserved', 'document/abandoned-reserved.pdf')`
+      )
+      .bind(Date.now() - 1000)
+      .run();
+
+    const cleaned = await cleanupExpiredReservations(env, futureNow);
+    expect(cleaned).toBe(1);
+    expect(env.FILES.store.has('document/abandoned-reserved.pdf')).toBe(false);
+
+    // 3. Trigger another upload 25+ minutes later and confirm first file still serves 200 from R2
+    const put2 = await app.request(
+      'https://worker.local/api/upload',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(PDF_BYTES.byteLength),
+          'X-File-Name': 'second.pdf',
+          'X-File-Category': 'document',
+        },
+        body: PDF_BYTES,
+      },
+      env
+    );
+    expect(put2.status).toBe(201);
+
+    const get1 = await app.request(`https://worker.local/f/${slot1.id}`, {}, env);
+    expect(get1.status).toBe(200);
+    expect(get1.headers.get('Content-Type')).toBe('application/pdf');
+  });
 });

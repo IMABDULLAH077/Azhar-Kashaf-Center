@@ -469,7 +469,7 @@ export async function cleanupExpiredReservations(env: Env, now = Date.now()): Pr
     .prepare(
       `SELECT id, r2_key
        FROM upload_reservations
-       WHERE expires_at < ? OR status = 'cancelled'
+       WHERE (status = 'reserved' AND expires_at < ?) OR status = 'cancelled'
        LIMIT 100`
     )
     .bind(now)

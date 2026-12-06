@@ -988,8 +988,8 @@ export function createPublicRoutes() {
       }
     }
 
-    // Record in D1 & update running storage ledger atomically
-    await c.env.DB.batch([
+    // Record in D1 & update running storage ledger atomically (and delete finished reservation so cleanup can never touch it)
+    const commitStatements: D1PreparedStatement[] = [
       c.env.DB
         .prepare(
           `INSERT INTO links_files (
@@ -1001,7 +1001,13 @@ export function createPublicRoutes() {
       c.env.DB
         .prepare('UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1')
         .bind(actualSize),
-    ]);
+    ];
+    if (reservedId) {
+      commitStatements.push(
+        c.env.DB.prepare('DELETE FROM upload_reservations WHERE id = ?').bind(id)
+      );
+    }
+    await c.env.DB.batch(commitStatements);
 
     const originUrl = new URL(c.req.url).origin;
     // Run automatic cleanup, expired reservation cleanup, 70% alert, & daily snapshot off the critical path
