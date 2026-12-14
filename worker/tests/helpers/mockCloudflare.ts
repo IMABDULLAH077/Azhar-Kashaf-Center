@@ -75,6 +75,20 @@ export function createMockR2(): R2Bucket & { store: Map<string, { bytes: Uint8Ar
       const list = Array.isArray(keys) ? keys : [keys];
       for (const k of list) store.delete(k);
     },
+    async list(opts?: R2ListOptions) {
+      const limit = opts?.limit ?? 1000;
+      const allKeys = Array.from(store.keys()).sort();
+      const startIdx = opts?.cursor ? Number.parseInt(opts.cursor, 10) || 0 : 0;
+      const slice = allKeys.slice(startIdx, startIdx + limit);
+      const nextIdx = startIdx + slice.length;
+      const truncated = nextIdx < allKeys.length;
+      return {
+        objects: slice.map((k) => ({ key: k, size: store.get(k)!.bytes.byteLength })),
+        truncated,
+        cursor: truncated ? String(nextIdx) : undefined,
+        delimitedPrefixes: [],
+      } as unknown as R2Objects;
+    },
   } as unknown as R2Bucket & { store: Map<string, { bytes: Uint8Array; httpMetadata?: R2HTTPMetadata }> };
 }
 

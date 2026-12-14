@@ -37,6 +37,7 @@ import {
   getStorageStats,
   previewStorageCleanup,
   purgeShortLinkCache,
+  reconcileStorageStats,
   runStorageCleanup,
   STORAGE_LIMIT_BYTES,
 } from '../services/cleanup';
@@ -1120,6 +1121,11 @@ export function createAdminRoutes() {
       force: true,
       originUrl: new URL(c.req.url).origin,
     });
+    return c.json({ ok: true, ...result });
+  });
+
+  app.post('/reconcile', async (c) => {
+    const result = await reconcileStorageStats(c.env);
     return c.json({ ok: true, ...result });
   });
 

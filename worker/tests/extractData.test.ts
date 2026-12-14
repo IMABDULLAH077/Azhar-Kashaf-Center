@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { GEMINI_MODEL_CONFIG, resolveModelOrder } from '../src/config/geminiModels';
 import { createApp } from '../src/index';
 import { createExtractRoutes } from '../src/routes/extract';
-import { cleanupExpiredExtractionFiles } from '../src/services/cleanup';
+import { cleanupExpiredExtractionFiles, HARD_STOP_BYTES } from '../src/services/cleanup';
 import { sha256HexBytes } from '../src/services/cryptoUtils';
 import {
   convertEasternArabicDigitsChecked,
@@ -1337,5 +1337,57 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
       nationality: 'Bangladeshi',
     });
     expect(bdDigits.idNumber).toBe('1234567890');
+  });
+
+  it('rejects unpacked ZIP exceeding HARD_STOP_BYTES with 507 and rolls back partial R2 uploads on mid-ZIP failure', async () => {
+    const env = createTestEnv();
+    const app = createApp();
+    const zipBytes = zipSync({
+      'a.png': PNG_BYTES,
+      'b.jpg': JPG_BYTES,
+    });
+
+    // 1. Storage near HARD_STOP_BYTES and only recent files (< 7 days) -> ZIP unpacked size pushes past HARD_STOP_BYTES -> 507
+    await env.DB
+      .prepare('UPDATE storage_stats SET total_bytes = ?, trigger_pct = 90, target_pct = 80 WHERE id = 1')
+      .bind(HARD_STOP_BYTES - 5)
+      .run();
+
+    const fd1 = new FormData();
+    fd1.append('file', new File([zipBytes], 'docs.zip', { type: 'application/zip' }));
+    const overRes = await app.request('https://worker.local/api/extract/ingest', {
+      method: 'POST',
+      headers: { Origin: ORIGIN },
+      body: fd1,
+    }, env);
+    expect(overRes.status).toBe(507);
+    expect(env.FILES.store.size).toBe(0);
+
+    // 2. Reset storage to 0 and simulate R2 put failure on the second item in the ZIP -> first item must be rolled back
+    await env.DB.prepare('UPDATE storage_stats SET total_bytes = 0 WHERE id = 1').run();
+    const origPut = env.FILES.put.bind(env.FILES);
+    let putCalls = 0;
+    env.FILES.put = (async (key: string, value: Parameters<typeof origPut>[1], opts?: Parameters<typeof origPut>[2]) => {
+      putCalls += 1;
+      if (putCalls === 2) {
+        throw new Error('Simulated R2 put failure mid-ZIP');
+      }
+      return origPut(key, value, opts);
+    }) as typeof env.FILES.put;
+
+    const fd2 = new FormData();
+    fd2.append('file', new File([zipBytes], 'docs.zip', { type: 'application/zip' }));
+    const failRes = await app.request('https://worker.local/api/extract/ingest', {
+      method: 'POST',
+      headers: { Origin: ORIGIN },
+      body: fd2,
+    }, env);
+    expect(failRes.status).toBe(400);
+    expect(env.FILES.store.size).toBe(0);
+
+    const extractCount = await env.DB
+      .prepare('SELECT COUNT(*) AS cnt FROM extraction_files')
+      .first<{ cnt: number }>();
+    expect(extractCount?.cnt).toBe(0);
   });
 });

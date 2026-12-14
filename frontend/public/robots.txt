@@ -9,7 +9,7 @@ User-agent: *
 Allow: /
 Disallow: /admin
 Disallow: /admin/
-Disallow: /captain-kashaf-center/admin
-Disallow: /captain-kashaf-center/admin/
+Disallow: /Azhar-Kashaf-Center/admin
+Disallow: /Azhar-Kashaf-Center/admin/
 Disallow: /api/
-Disallow: /captain-kashaf-center/api/
+Disallow: /Azhar-Kashaf-Center/api/

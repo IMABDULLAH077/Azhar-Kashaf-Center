@@ -61,15 +61,15 @@ CREATE TABLE IF NOT EXISTS cleanup_log (
 CREATE TABLE IF NOT EXISTS storage_stats (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   total_bytes INTEGER NOT NULL DEFAULT 0,
-  trigger_pct INTEGER NOT NULL DEFAULT 80,
-  target_pct INTEGER NOT NULL DEFAULT 70,
+  trigger_pct INTEGER NOT NULL DEFAULT 90,
+  target_pct INTEGER NOT NULL DEFAULT 80,
   expire_links_months INTEGER DEFAULT NULL,
   cleanup_lock_until INTEGER NOT NULL DEFAULT 0,
   last_alert_at INTEGER NOT NULL DEFAULT 0
 );
 
 INSERT OR IGNORE INTO storage_stats (id, total_bytes, trigger_pct, target_pct)
-VALUES (1, 0, 80, 70);
+VALUES (1, 0, 90, 80);
 
 -- 7. Login & failed attempt log (never stores passwords)
 CREATE TABLE IF NOT EXISTS login_attempts (

@@ -82,6 +82,20 @@ export interface CleanupLogRow {
   bytes_freed: number;
   total_after: number;
   trigger: 'upload' | 'daily' | 'manual';
+  note?: string | null;
+}
+
+export interface CleanupFileLogRow {
+  id: number;
+  run_time: number;
+  file_id: string;
+  original_name: string | null;
+  size_bytes: number;
+  file_created_at: number | null;
+  reason: string;
+  trigger: 'upload' | 'daily' | 'manual' | 'reconcile';
+  status: 'deleted' | 'failed' | 'reconciled';
+  error_message: string | null;
 }
 
 export interface ReportRow {

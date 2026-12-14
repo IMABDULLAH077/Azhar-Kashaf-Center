@@ -2,18 +2,32 @@ import type { Env, ItemType, StorageStatsRow } from '../types';
 import { recordDailyStorageSnapshot } from './analytics';
 import { buildStorageAlertEmail, sendEmail } from './email';
 
-export const STORAGE_LIMIT_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
-export const HARD_STOP_BYTES = Math.floor(9.5 * 1024 * 1024 * 1024); // 9.5 GB
+export const STORAGE_LIMIT_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
+export const HARD_STOP_BYTES = Math.floor(9.5 * 1024 * 1024 * 1024); // 9.5 GiB
+export const NEW_FILE_PROTECTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days in ms
+export const MAX_CLEANUP_FILES_PER_RUN = 20;
 const LOCK_DURATION_MS = 5 * 60 * 1000;
-const BATCH_SIZE = 100;
+const BATCH_SIZE = 20;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface CleanupResult {
   ran: boolean;
   filesDeleted: number;
+  filesFailed?: number;
   bytesFreed: number;
   totalAfter: number;
+  note?: string | null;
   skippedReason?: string;
+}
+
+export interface ReconcileResult {
+  ran: boolean;
+  r2ObjectCount: number;
+  r2TotalBytes: number;
+  previousTotalBytes: number;
+  missingLinksFilesFixed: number;
+  missingExtractionFilesFixed: number;
+  orphanedR2Count: number;
 }
 
 export interface CleanupPreviewItem {
@@ -47,13 +61,13 @@ export async function getStorageStats(db: D1Database): Promise<StorageStatsRow> 
   if (row) return row;
 
   await db
-    .prepare('INSERT OR IGNORE INTO storage_stats (id, total_bytes, trigger_pct, target_pct) VALUES (1, 0, 80, 70)')
+    .prepare('INSERT OR IGNORE INTO storage_stats (id, total_bytes, trigger_pct, target_pct) VALUES (1, 0, 90, 80)')
     .run();
   return {
     id: 1,
     total_bytes: 0,
-    trigger_pct: 80,
-    target_pct: 70,
+    trigger_pct: 90,
+    target_pct: 80,
     expire_links_months: null,
     retention_image_days: null,
     retention_document_days: null,
@@ -128,26 +142,35 @@ export async function previewStorageCleanup(
   let fifoCount = 0;
   let fifoFreed = 0;
 
+  const fifoCutoff = now - NEW_FILE_PROTECTION_MS;
+
   // Simulate FIFO cleanup from trigger (or manual force down to targetBytes when above targetBytes)
   if (simulatedTotal > targetBytes && (wouldTriggerFifo || simulatedTotal > triggerBytes)) {
-    const candidates = await db
-      .prepare(
-        `SELECT id, type, original_name, target_url, size_bytes, created_at
-         FROM links_files
-         WHERE status = 'active' AND type IN ('image', 'document', 'video')
-         ORDER BY created_at ASC, id ASC
-         LIMIT 500`
-      )
-      .all<Omit<CleanupPreviewItem, 'reason'>>();
+    const remainingBudget = Math.max(0, MAX_CLEANUP_FILES_PER_RUN - retentionCount);
+    if (remainingBudget > 0) {
+      const candidates = await db
+        .prepare(
+          `SELECT id, type, original_name, target_url, size_bytes, created_at
+           FROM links_files
+           WHERE status = 'active'
+             AND type IN ('image', 'document', 'video')
+             AND created_at > 0
+             AND created_at < ?
+           ORDER BY created_at ASC, id ASC
+           LIMIT ?`
+        )
+        .bind(fifoCutoff, remainingBudget)
+        .all<Omit<CleanupPreviewItem, 'reason'>>();
 
-    for (const row of candidates.results ?? []) {
-      if (simulatedTotal <= targetBytes) break;
-      if (selectedIds.has(row.id)) continue;
-      selectedIds.add(row.id);
-      simulatedTotal = Math.max(0, simulatedTotal - row.size_bytes);
-      fifoCount += 1;
-      fifoFreed += row.size_bytes;
-      previewItems.push({ ...row, reason: 'fifo_threshold' });
+      for (const row of candidates.results ?? []) {
+        if (simulatedTotal <= targetBytes) break;
+        if (selectedIds.has(row.id)) continue;
+        selectedIds.add(row.id);
+        simulatedTotal = Math.max(0, simulatedTotal - row.size_bytes);
+        fifoCount += 1;
+        fifoFreed += row.size_bytes;
+        previewItems.push({ ...row, reason: 'fifo_threshold' });
+      }
     }
   }
 
@@ -184,12 +207,100 @@ export async function purgeShortLinkCache(originUrl: string | undefined, id: str
   }
 }
 
+interface CleanupCandidateRow {
+  id: string;
+  original_name: string | null;
+  r2_key: string | null;
+  size_bytes: number;
+  created_at: number;
+}
+
+/**
+ * Deletes a single file from R2, then marks its D1 row removed, decrements
+ * storage_stats.total_bytes (only if transitioned from active), and logs to
+ * cleanup_file_log. If R2 delete fails, logs failure and leaves D1 untouched.
+ */
+async function deleteSingleCleanupItem(params: {
+  env: Env;
+  item: CleanupCandidateRow;
+  reason: string;
+  trigger: 'upload' | 'daily' | 'manual';
+  originUrl?: string;
+  now: number;
+}): Promise<{ deleted: boolean; freedBytes: number }> {
+  const { env, item, reason, trigger, originUrl, now } = params;
+  const db = env.DB;
+
+  if (item.r2_key) {
+    try {
+      await env.FILES.delete(item.r2_key);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await db
+        .prepare(
+          `INSERT INTO cleanup_file_log
+           (run_time, file_id, original_name, size_bytes, file_created_at, reason, trigger, status, error_message)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'failed', ?)`
+        )
+        .bind(
+          now,
+          item.id,
+          item.original_name,
+          item.size_bytes,
+          item.created_at,
+          reason,
+          trigger,
+          msg.slice(0, 500)
+        )
+        .run()
+        .catch(() => {});
+      return { deleted: false, freedBytes: 0 };
+    }
+  }
+
+  await purgeShortLinkCache(originUrl, item.id);
+
+  const updateRes = await db
+    .prepare(
+      `UPDATE links_files
+       SET status = 'removed', removed_reason = ?
+       WHERE id = ? AND status = 'active'`
+    )
+    .bind(reason, item.id)
+    .run();
+
+  if (!updateRes.meta.changes) {
+    return { deleted: false, freedBytes: 0 };
+  }
+
+  const freed = Math.max(0, item.size_bytes);
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `INSERT INTO cleanup_file_log
+         (run_time, file_id, original_name, size_bytes, file_created_at, reason, trigger, status, error_message)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'deleted', NULL)`
+      )
+      .bind(now, item.id, item.original_name, freed, item.created_at, reason, trigger),
+  ];
+  if (freed > 0) {
+    stmts.push(
+      db
+        .prepare('UPDATE storage_stats SET total_bytes = MAX(0, total_bytes - ?) WHERE id = 1')
+        .bind(freed)
+    );
+  }
+  await db.batch(stmts);
+  return { deleted: true, freedBytes: freed };
+}
+
 /**
  * FIFO Storage Auto-Cleanup:
- * - Runs when total_bytes > triggerBytes (default 80% = 8 GB), or when forced manually.
- * - Deletes oldest active uploaded files (image, document, video) regardless of type until <= targetBytes (default 70% = 7 GB).
- * - Never deletes excludeId (the newly uploaded file) or link-type QR records.
- * - Uses a D1 lease lock to avoid concurrent cleanups and processes in batches of 100.
+ * - Runs when total_bytes > triggerBytes (90% = 9 GiB), or when forced manually/at hard-stop.
+ * - Never deletes files younger than NEW_FILE_PROTECTION_MS (7 days) or with missing/zero created_at.
+ * - Deletes oldest eligible active uploaded files (image, document, video) until <= targetBytes (80% = 8 GiB),
+ *   capped at MAX_CLEANUP_FILES_PER_RUN (20) per invocation to stay within Workers Free plan limits.
+ * - Uses a D1 lease lock to avoid concurrent cleanups.
  */
 export async function runStorageCleanup(params: {
   env: Env;
@@ -212,6 +323,7 @@ export async function runStorageCleanup(params: {
     return {
       ran: false,
       filesDeleted: 0,
+      filesFailed: 0,
       bytesFreed: 0,
       totalAfter: stats.total_bytes,
       skippedReason: 'below_trigger',
@@ -231,6 +343,7 @@ export async function runStorageCleanup(params: {
     return {
       ran: false,
       filesDeleted: 0,
+      filesFailed: 0,
       bytesFreed: 0,
       totalAfter: stats.total_bytes,
       skippedReason: 'locked',
@@ -239,135 +352,110 @@ export async function runStorageCleanup(params: {
 
   let runningTotal = stats.total_bytes;
   let totalDeleted = 0;
+  let totalFailed = 0;
   let totalFreed = 0;
+  let note: string | null = null;
 
   try {
-    // 1. Apply per-type retention rules on daily cron
+    // 1. Apply per-type retention rules on daily cron (respecting MAX_CLEANUP_FILES_PER_RUN)
     if (trigger === 'daily' && retentionRules.length > 0) {
       for (const rule of retentionRules) {
-        for (let batch = 0; batch < 5; batch++) {
-          const expired = await db
-            .prepare(
-              `SELECT id, r2_key, size_bytes
-               FROM links_files
-               WHERE status = 'active' AND type = ? AND created_at < ? AND id != ?
-               ORDER BY created_at ASC, id ASC
-               LIMIT ?`
-            )
-            .bind(rule.type, rule.cutoff, excludeId, BATCH_SIZE)
-            .all<{ id: string; r2_key: string | null; size_bytes: number }>();
+        const remaining = MAX_CLEANUP_FILES_PER_RUN - totalDeleted - totalFailed;
+        if (remaining <= 0) break;
 
-          const rows = expired.results ?? [];
-          if (rows.length === 0) break;
-
-          let freed = 0;
-          const stmts: D1PreparedStatement[] = [];
-          for (const item of rows) {
-            if (item.r2_key) {
-              await env.FILES.delete(item.r2_key);
-            }
-            await purgeShortLinkCache(originUrl, item.id);
-            stmts.push(
-              db
-                .prepare(
-                  `UPDATE links_files
-                   SET status = 'removed', removed_reason = ?
-                   WHERE id = ? AND status = 'active'`
-                )
-                .bind(rule.reason, item.id)
-            );
-            freed += item.size_bytes;
-          }
-
-          runningTotal = Math.max(0, runningTotal - freed);
-          totalDeleted += rows.length;
-          totalFreed += freed;
-
-          stmts.push(
-            db.prepare('UPDATE storage_stats SET total_bytes = ? WHERE id = 1').bind(runningTotal)
-          );
-          await db.batch(stmts);
-          if (rows.length < BATCH_SIZE) break;
-        }
-      }
-    }
-
-    // 2. Process FIFO threshold cleanup if above triggerBytes (or forced manually)
-    if (force || runningTotal > triggerBytes) {
-      for (let batch = 0; batch < 10 && runningTotal > targetBytes; batch++) {
-        const candidates = await db
+        const expired = await db
           .prepare(
-            `SELECT id, r2_key, size_bytes
+            `SELECT id, original_name, r2_key, size_bytes, created_at
              FROM links_files
-             WHERE status = 'active'
-               AND type IN ('image', 'document', 'video')
-               AND id != ?
+             WHERE status = 'active' AND type = ? AND created_at > 0 AND created_at < ? AND id != ?
              ORDER BY created_at ASC, id ASC
              LIMIT ?`
           )
-          .bind(excludeId, BATCH_SIZE)
-          .all<{ id: string; r2_key: string | null; size_bytes: number }>();
+          .bind(rule.type, rule.cutoff, excludeId, remaining)
+          .all<CleanupCandidateRow>();
 
-        const rows = candidates.results ?? [];
-        if (rows.length === 0) break;
-
-        const toDelete: Array<{ id: string; r2_key: string | null; size_bytes: number }> = [];
-        let simulated = runningTotal;
-
-        for (const row of rows) {
-          if (simulated <= targetBytes) break;
-          toDelete.push(row);
-          simulated = Math.max(0, simulated - row.size_bytes);
-        }
-
-        if (toDelete.length === 0) break;
-
-        let batchFreed = 0;
-        const statements: D1PreparedStatement[] = [];
-
-        for (const item of toDelete) {
-          if (item.r2_key) {
-            await env.FILES.delete(item.r2_key);
+        for (const item of expired.results ?? []) {
+          const outcome = await deleteSingleCleanupItem({
+            env,
+            item,
+            reason: rule.reason,
+            trigger,
+            originUrl,
+            now,
+          });
+          if (outcome.deleted) {
+            runningTotal = Math.max(0, runningTotal - outcome.freedBytes);
+            totalDeleted += 1;
+            totalFreed += outcome.freedBytes;
+          } else {
+            totalFailed += 1;
           }
-          await purgeShortLinkCache(originUrl, item.id);
-          statements.push(
-            db
-              .prepare(
-                `UPDATE links_files
-                 SET status = 'removed', removed_reason = 'cleanup_fifo'
-                 WHERE id = ? AND status = 'active'`
-              )
-              .bind(item.id)
-          );
-          batchFreed += item.size_bytes;
-        }
-
-        runningTotal = Math.max(0, runningTotal - batchFreed);
-        totalDeleted += toDelete.length;
-        totalFreed += batchFreed;
-
-        statements.push(
-          db
-            .prepare('UPDATE storage_stats SET total_bytes = ? WHERE id = 1')
-            .bind(runningTotal)
-        );
-
-        await db.batch(statements);
-
-        if (toDelete.length < rows.length) {
-          // Reached <= targetBytes inside this batch
-          break;
         }
       }
     }
 
-    if (totalDeleted > 0 || trigger === 'manual') {
+    // 2. Process FIFO threshold cleanup if above triggerBytes (or forced)
+    const remainingBudget = MAX_CLEANUP_FILES_PER_RUN - totalDeleted - totalFailed;
+    if (remainingBudget > 0 && runningTotal > targetBytes && (force || runningTotal > triggerBytes)) {
+      const fifoCutoff = now - NEW_FILE_PROTECTION_MS;
+      const candidates = await db
+        .prepare(
+          `SELECT id, original_name, r2_key, size_bytes, created_at
+           FROM links_files
+           WHERE status = 'active'
+             AND type IN ('image', 'document', 'video')
+             AND id != ?
+             AND created_at > 0
+             AND created_at < ?
+           ORDER BY created_at ASC, id ASC
+           LIMIT ?`
+        )
+        .bind(excludeId, fifoCutoff, Math.min(BATCH_SIZE, remainingBudget))
+        .all<CleanupCandidateRow>();
+
+      const rows = candidates.results ?? [];
+      const toDelete: CleanupCandidateRow[] = [];
+      let simulated = runningTotal;
+
+      for (const row of rows) {
+        if (simulated <= targetBytes) break;
+        toDelete.push(row);
+        simulated = Math.max(0, simulated - row.size_bytes);
+      }
+
+      if (toDelete.length === 0 && rows.length === 0) {
+        note = 'stopped_all_files_under_7_days';
+      } else {
+        for (const item of toDelete) {
+          const outcome = await deleteSingleCleanupItem({
+            env,
+            item,
+            reason: 'cleanup_fifo',
+            trigger,
+            originUrl,
+            now,
+          });
+          if (outcome.deleted) {
+            runningTotal = Math.max(0, runningTotal - outcome.freedBytes);
+            totalDeleted += 1;
+            totalFreed += outcome.freedBytes;
+          } else {
+            totalFailed += 1;
+          }
+        }
+        if (runningTotal > targetBytes && rows.length < Math.min(BATCH_SIZE, remainingBudget)) {
+          note = 'stopped_all_files_under_7_days';
+        }
+      }
+    }
+
+    if (totalDeleted > 0 || totalFailed > 0 || trigger === 'manual' || note !== null) {
       await db
         .prepare(
-          `INSERT INTO cleanup_log (run_time, files_deleted, bytes_freed, total_after, trigger)
-           VALUES (?, ?, ?, ?, ?)`
+          `INSERT INTO cleanup_log (run_time, files_deleted, bytes_freed, total_after, trigger, note)
+           VALUES (?, ?, ?, ?, ?, ?)`
         )
-        .bind(now, totalDeleted, totalFreed, runningTotal, trigger)
+        .bind(now, totalDeleted, totalFreed, runningTotal, trigger, note)
         .run();
     }
 
@@ -383,8 +471,10 @@ export async function runStorageCleanup(params: {
   return {
     ran: true,
     filesDeleted: totalDeleted,
+    filesFailed: totalFailed,
     bytesFreed: totalFreed,
     totalAfter: runningTotal,
+    note,
   };
 }
 
@@ -490,4 +580,140 @@ export async function cleanupExpiredReservations(env: Env, now = Date.now()): Pr
   );
   await env.DB.batch(stmts);
   return rows.length;
+}
+
+/**
+ * Reconciles D1 active file records and storage_stats.total_bytes against actual R2 objects.
+ * - Pages through env.FILES.list({ limit: 1000, cursor })
+ * - Marks active links_files / extraction_files whose R2 object is missing as 'removed'
+ * - Updates storage_stats.total_bytes to the exact R2 payload sum and logs every correction.
+ */
+export async function reconcileStorageStats(env: Env, now = Date.now()): Promise<ReconcileResult> {
+  const db = env.DB;
+  const r2Map = new Map<string, number>();
+  let cursor: string | undefined;
+
+  do {
+    const listed = await env.FILES.list({ limit: 1000, cursor });
+    for (const obj of listed.objects) {
+      r2Map.set(obj.key, obj.size);
+    }
+    cursor = listed.truncated ? listed.cursor : undefined;
+  } while (cursor);
+
+  let r2TotalBytes = 0;
+  for (const size of r2Map.values()) {
+    r2TotalBytes += size;
+  }
+
+  const [stats, activeLinks, activeExtract] = await Promise.all([
+    getStorageStats(db),
+    db
+      .prepare(
+        `SELECT id, original_name, r2_key, size_bytes, created_at
+         FROM links_files
+         WHERE status = 'active' AND r2_key IS NOT NULL`
+      )
+      .all<CleanupCandidateRow>(),
+    db
+      .prepare(
+        `SELECT id, original_name, r2_key, size_bytes, created_at
+         FROM extraction_files
+         WHERE status = 'active'`
+      )
+      .all<CleanupCandidateRow>(),
+  ]);
+
+  const activeD1Keys = new Set<string>();
+  const missingLinks: CleanupCandidateRow[] = [];
+  for (const row of activeLinks.results ?? []) {
+    if (row.r2_key && r2Map.has(row.r2_key)) {
+      activeD1Keys.add(row.r2_key);
+    } else {
+      missingLinks.push(row);
+    }
+  }
+
+  const missingExtract: CleanupCandidateRow[] = [];
+  for (const row of activeExtract.results ?? []) {
+    if (row.r2_key && r2Map.has(row.r2_key)) {
+      activeD1Keys.add(row.r2_key);
+    } else {
+      missingExtract.push(row);
+    }
+  }
+
+  let orphanedR2Count = 0;
+  for (const key of r2Map.keys()) {
+    if (!activeD1Keys.has(key)) {
+      orphanedR2Count += 1;
+    }
+  }
+
+  const stmts: D1PreparedStatement[] = [];
+  for (const row of missingLinks) {
+    stmts.push(
+      db
+        .prepare(
+          `UPDATE links_files
+           SET status = 'removed', removed_reason = 'reconcile_missing_r2'
+           WHERE id = ? AND status = 'active'`
+        )
+        .bind(row.id),
+      db
+        .prepare(
+          `INSERT INTO cleanup_file_log
+           (run_time, file_id, original_name, size_bytes, file_created_at, reason, trigger, status, error_message)
+           VALUES (?, ?, ?, ?, ?, 'reconcile_missing_r2', 'reconcile', 'reconciled', NULL)`
+        )
+        .bind(now, row.id, row.original_name, row.size_bytes, row.created_at)
+    );
+  }
+
+  for (const row of missingExtract) {
+    stmts.push(
+      db
+        .prepare(`UPDATE extraction_files SET status = 'removed' WHERE id = ? AND status = 'active'`)
+        .bind(row.id),
+      db
+        .prepare(
+          `INSERT INTO cleanup_file_log
+           (run_time, file_id, original_name, size_bytes, file_created_at, reason, trigger, status, error_message)
+           VALUES (?, ?, ?, ?, ?, 'reconcile_missing_r2', 'reconcile', 'reconciled', NULL)`
+        )
+        .bind(now, row.id, row.original_name, row.size_bytes, row.created_at)
+    );
+  }
+
+  stmts.push(
+    db.prepare('UPDATE storage_stats SET total_bytes = ? WHERE id = 1').bind(r2TotalBytes),
+    db
+      .prepare(
+        `INSERT INTO cleanup_log (run_time, files_deleted, bytes_freed, total_after, trigger, note)
+         VALUES (?, ?, ?, ?, 'manual', ?)`
+      )
+      .bind(
+        now,
+        missingLinks.length + missingExtract.length,
+        Math.max(0, stats.total_bytes - r2TotalBytes),
+        r2TotalBytes,
+        `reconciled_d1_to_r2 (prev=${stats.total_bytes}, r2=${r2TotalBytes}, orphans=${orphanedR2Count})`
+      )
+  );
+
+  // Execute in chunks of 50 statements to stay well below D1 limits
+  for (let i = 0; i < stmts.length; i += 50) {
+    await db.batch(stmts.slice(i, i + 50));
+  }
+  await recordDailyStorageSnapshot(db, r2TotalBytes, now);
+
+  return {
+    ran: true,
+    r2ObjectCount: r2Map.size,
+    r2TotalBytes,
+    previousTotalBytes: stats.total_bytes,
+    missingLinksFilesFixed: missingLinks.length,
+    missingExtractionFilesFixed: missingExtract.length,
+    orphanedR2Count,
+  };
 }

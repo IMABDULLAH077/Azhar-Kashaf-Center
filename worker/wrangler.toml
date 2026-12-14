@@ -1,4 +1,4 @@
-name = "captain-kashaf-center"
+name = "azhar-kashaf-center"
 main = "src/index.ts"
 compatibility_date = "2025-11-01"
 workers_dev = true
@@ -6,13 +6,13 @@ workers_dev = true
 # R2 Private Bucket binding (never attach public r2.dev domain in production)
 [[r2_buckets]]
 binding = "FILES"
-bucket_name = "captain-kashaf-center"
+bucket_name = "azhar-kashaf-center"
 
-# D1 SQLite Database binding (replace database_id after running: npx wrangler d1 create captain-kashaf-center-db)
+# D1 SQLite Database binding (replace database_id after running: npx wrangler d1 create azhar-kashaf-center)
 [[d1_databases]]
 binding = "DB"
-database_name = "captain-kashaf-center-db"
-database_id = "fef5aec0-e575-4b52-8716-3df2270d07cb"
+database_name = "azhar-kashaf-center"
+database_id = "32fff17c-d3a0-4d20-8f7d-5521c9347930"
 migrations_dir = "migrations"
 
 # Daily safety-net cleanup & 70% storage alert (02:00 UTC)
@@ -20,9 +20,9 @@ migrations_dir = "migrations"
 crons = ["0 2 * * *"]
 
 [vars]
-# Comma-separated allowed origins (matches git user.name iamabdullah07; update if repo/user differs)
-ALLOWED_ORIGINS = "https://iamabdullah07.github.io"
-FRONTEND_URL = "https://iamabdullah07.github.io/captain-kashaf-center"
+# Comma-separated allowed origins (matches git user.name imabdullah077; update if repo/user differs)
+ALLOWED_ORIGINS = "https://imabdullah077.github.io"
+FRONTEND_URL = "https://imabdullah077.github.io/Azhar-Kashaf-Center"
 EMAIL_PROVIDER = "resend"
 EMAIL_FROM = "Captain Kashaf Center <onboarding@resend.dev>"
 APP_NAME = "Captain Kashaf Center"

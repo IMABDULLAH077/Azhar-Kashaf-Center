@@ -266,44 +266,69 @@ async function persistExtractItemsBatch(params: {
     prepared.push({ fileId, accessToken, accessTokenHash, r2Key, safeName, item });
   }
 
-  // Upload to R2 in bounded parallel groups of 5
+  // Upload to R2 in bounded parallel groups of 5, rolling back all uploaded R2 objects on any failure
   const CHUNK_SIZE = 5;
-  for (let i = 0; i < prepared.length; i += CHUNK_SIZE) {
-    await Promise.all(
-      prepared.slice(i, i + CHUNK_SIZE).map((p) =>
-        env.FILES.put(p.r2Key, p.item.bytes, {
-          httpMetadata: { contentType: p.item.mimeType },
+  const uploadedKeys: string[] = [];
+  try {
+    for (let i = 0; i < prepared.length; i += CHUNK_SIZE) {
+      const batch = prepared.slice(i, i + CHUNK_SIZE);
+      const settled = await Promise.allSettled(
+        batch.map(async (p) => {
+          await env.FILES.put(p.r2Key, p.item.bytes, {
+            httpMetadata: { contentType: p.item.mimeType },
+          });
+          return p.r2Key;
         })
-      )
-    );
-  }
-
-  let totalBytes = 0;
-  const stmts: D1PreparedStatement[] = prepared.map((p) => {
-    totalBytes += p.item.bytes.byteLength;
-    return env.DB
-      .prepare(
-        `INSERT INTO extraction_files
-         (id, r2_key, original_name, mime_type, size_bytes, access_token_hash, created_at, expires_at, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')`
-      )
-      .bind(
-        p.fileId,
-        p.r2Key,
-        p.safeName,
-        p.item.mimeType,
-        p.item.bytes.byteLength,
-        p.accessTokenHash,
-        now,
-        now + EXTRACT_FILE_TTL_MS
       );
-  });
-  if (totalBytes > 0) {
-    stmts.push(
-      env.DB.prepare('UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1').bind(totalBytes)
-    );
+      let batchError: unknown = null;
+      for (const res of settled) {
+        if (res.status === 'fulfilled') {
+          uploadedKeys.push(res.value);
+        } else if (!batchError) {
+          batchError = res.reason;
+        }
+      }
+      if (batchError) {
+        throw batchError;
+      }
+    }
+
+    let totalBytes = 0;
+    const stmts: D1PreparedStatement[] = prepared.map((p) => {
+      totalBytes += p.item.bytes.byteLength;
+      return env.DB
+        .prepare(
+          `INSERT INTO extraction_files
+           (id, r2_key, original_name, mime_type, size_bytes, access_token_hash, created_at, expires_at, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')`
+        )
+        .bind(
+          p.fileId,
+          p.r2Key,
+          p.safeName,
+          p.item.mimeType,
+          p.item.bytes.byteLength,
+          p.accessTokenHash,
+          now,
+          now + EXTRACT_FILE_TTL_MS
+        );
+    });
+    if (totalBytes > 0) {
+      stmts.push(
+        env.DB.prepare('UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1').bind(totalBytes)
+      );
+    }
+    for (let i = 0; i < stmts.length; i += 50) {
+      await env.DB.batch(stmts.slice(i, i + 50));
+    }
+  } catch (err) {
+    if (uploadedKeys.length > 0) {
+      for (let i = 0; i < uploadedKeys.length; i += 1000) {
+        await env.FILES.delete(uploadedKeys.slice(i, i + 1000)).catch(() => {});
+      }
+    }
+    throw err;
   }
-  await env.DB.batch(stmts);
 
   return prepared.map((p) => ({
     fileId: p.fileId,
@@ -663,6 +688,21 @@ export function createExtractRoutes(deps: ExtractRouteDeps = {}) {
           },
           400
         );
+      }
+
+      const totalUnpackedBytes = unpacked.items.reduce((sum, item) => sum + item.bytes.byteLength, 0);
+      let archiveStats = await getStorageStats(c.env.DB);
+      if (archiveStats.total_bytes + totalUnpackedBytes > HARD_STOP_BYTES) {
+        await runStorageCleanup({
+          env: c.env,
+          trigger: 'upload',
+          force: true,
+          originUrl: new URL(c.req.url).origin,
+        });
+        archiveStats = await getStorageStats(c.env.DB);
+        if (archiveStats.total_bytes + totalUnpackedBytes > HARD_STOP_BYTES) {
+          return c.json({ error: 'Temporary storage is full. Please try again shortly.' }, 507);
+        }
       }
 
       const persisted = await persistExtractItemsBatch({

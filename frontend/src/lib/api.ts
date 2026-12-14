@@ -3,7 +3,7 @@ import type { RecordType, UploadCategory } from './fileCheck';
 export const API_BASE_URL = (
   import.meta.env.VITE_API_URL ||
   (import.meta.env.PROD
-    ? 'https://captain-kashaf-center.worker-hub.workers.dev'
+    ? 'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev'
     : 'http://127.0.0.1:8787')
 ).replace(/\/+$/, '');
 
