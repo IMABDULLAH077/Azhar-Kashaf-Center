@@ -65,7 +65,7 @@ export function InstallBanner() {
       <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
         <div className="flex items-center gap-2 text-slate-200">
           <Download className="w-4 h-4 text-[#D9A441] dark:text-[#E8B94F] shrink-0" />
-          <span>Install the Captain Kashaf Center app for quick access.</span>
+          <span>Install the Azhar Kashaf Center app for quick access.</span>
         </div>
         <div className="flex items-center gap-2 ml-auto">
           <button

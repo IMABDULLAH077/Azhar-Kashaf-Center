@@ -370,7 +370,7 @@ export function AdminFilesSection({
     });
     downloadBlob(
       new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }),
-      `captain-kashaf-${drawerItem.id}.svg`
+      `azhar-kashaf-${drawerItem.id}.svg`
     );
   };
 
@@ -386,7 +386,7 @@ export function AdminFilesSection({
         bgColor: '#FFFFFF',
         safeMargin: true,
       });
-      downloadDataUrl(generated.pngDataUrl, `captain-kashaf-${drawerItem.id}-1000px.png`);
+      downloadDataUrl(generated.pngDataUrl, `azhar-kashaf-${drawerItem.id}-1000px.png`);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Could not render high-res PNG.');
     } finally {

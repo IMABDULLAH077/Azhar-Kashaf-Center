@@ -19,9 +19,9 @@ function measureRawQrBits(qr: ReturnType<typeof QRCode.create>): number {
 describe('QR Payload Builder & Encoding Strategy (Phase 2)', () => {
   it('encodes own short links (/f/ and /p/) in uppercase alphanumeric mode cleanly inside Version 4 (33x33) at ECL M', () => {
     for (const url of [
-      'https://captain-kashaf-center.worker-hub.workers.dev/f/K8M2P9Q4X1Z',
-      'https://captain-kashaf-center.worker-hub.workers.dev/f/fN8Bf8EdV',
-      'https://captain-kashaf-center.worker-hub.workers.dev/p/AbC123xYz90',
+      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/K8M2P9Q4X1Z',
+      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/fN8Bf8EdV',
+      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/p/AbC123xYz90',
     ]) {
       const built = buildQrPayload(url, { errorCorrection: 'M' });
       expect(built.strategy).toBe('own_short_link_alphanumeric');
@@ -79,7 +79,7 @@ describe('QR Payload Builder & Encoding Strategy (Phase 2)', () => {
     expect(userinfoResult.payload).toBe(userinfoUrl);
 
     // Plain text stays untouched
-    const plainText = 'Hello Captain Kashaf Center — Driver #12';
+    const plainText = 'Hello Azhar Kashaf Center — Driver #12';
     const textResult = buildQrPayload(plainText, { errorCorrection: 'M' });
     expect(textResult.strategy).toBe('plain_text');
     expect(textResult.payload).toBe(plainText);
@@ -87,7 +87,7 @@ describe('QR Payload Builder & Encoding Strategy (Phase 2)', () => {
 
   it('throws on invalid non-alphanumeric underscore inside an own short link id', () => {
     expect(() =>
-      buildQrPayload('https://captain-kashaf-center.worker-hub.workers.dev/f/BAD_ID_99', {
+      buildQrPayload('https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/BAD_ID_99', {
         errorCorrection: 'M',
       })
     ).toThrow(/non-alphanumeric/i);
@@ -95,10 +95,10 @@ describe('QR Payload Builder & Encoding Strategy (Phase 2)', () => {
 
   it('Task 3 Measurement (Test A baseline vs Test B uppercase alphanumeric): logs comparison table and verifies reduced/equal version and bits', () => {
     const samples = [
-      'https://captain-kashaf-center.worker-hub.workers.dev/f/fN8Bf8EdV',
-      'https://captain-kashaf-center.worker-hub.workers.dev/f/KbZBxfK3z',
-      'https://captain-kashaf-center.worker-hub.workers.dev/f/p9QvX2mK8',
-      'https://captain-kashaf-center.worker-hub.workers.dev/f/K8M2P9Q4X1Z',
+      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/fN8Bf8EdV',
+      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/KbZBxfK3z',
+      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/p9QvX2mK8',
+      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/K8M2P9Q4X1Z',
     ];
 
     const rows: Array<{

@@ -1,4 +1,4 @@
-# Captain Kashaf Center — QR Code Service
+# Azhar Kashaf Center — QR Code Service
 
 A free-tier, privacy-focused QR code generator built with **React + Vite + Tailwind CSS** (GitHub Pages) and **Cloudflare Workers + Hono + R2 + D1**.
 
@@ -83,7 +83,7 @@ A free-tier, privacy-focused QR code generator built with **React + Vite + Tailw
 
 ## Admin API Endpoints (`/api/admin/*`)
 
-All authenticated admin endpoints require the `HttpOnly` session cookie, matching `ALLOWED_ORIGINS`, and `X-Requested-With: CaptainKashafAdmin` on mutations:
+All authenticated admin endpoints require the `HttpOnly` session cookie, matching `ALLOWED_ORIGINS`, and `X-Requested-With: AzharKashafAdmin` on mutations:
 
 - `GET /api/admin/analytics?range=7d|30d|90d` — Time-series uploads, R2 storage history & breakdown by type, privacy-friendly QR scan counters, abuse reports, login activity, top 10 largest/most-accessed items, and period deltas.
 - `GET /api/admin/files` & `POST /api/admin/files/bulk-delete` — Search, filter by type/status/date range, sort, paginate, and bulk-delete items from R2 and D1.

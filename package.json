@@ -1,8 +1,8 @@
 {
-  "name": "captain-kashaf-center",
+  "name": "azhar-kashaf-center",
   "private": true,
   "version": "1.0.0",
-  "description": "Captain Kashaf Center — QR Code Service (Public QR Generator + Private Admin Panel)",
+  "description": "Azhar Kashaf Center — QR Code Service (Public QR Generator + Private Admin Panel)",
   "workspaces": [
     "frontend",
     "worker"

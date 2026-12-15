@@ -29,13 +29,13 @@ export async function sendEmailDetailed(
   }
 
   const provider = (env.EMAIL_PROVIDER ?? 'resend').toLowerCase();
-  const from = env.EMAIL_FROM ?? 'Captain Kashaf Center <onboarding@resend.dev>';
+  const from = env.EMAIL_FROM ?? 'Azhar Kashaf Center <onboarding@resend.dev>';
 
   try {
     let res: Response;
     if (provider === 'brevo') {
       const match = from.match(/^(.*)<([^>]+)>$/);
-      const senderName = match ? match[1].trim() : 'Captain Kashaf Center';
+      const senderName = match ? match[1].trim() : 'Azhar Kashaf Center';
       const senderEmail = match ? match[2].trim() : from.trim();
 
       res = await fetchImpl('https://api.brevo.com/v3/smtp/email', {
@@ -100,7 +100,7 @@ export async function sendEmail(env: Env, message: EmailMessage, fetchImpl: type
   return result.ok;
 }
 
-export function buildPasswordResetEmail(resetUrl: string, appName = 'Captain Kashaf Center'): {
+export function buildPasswordResetEmail(resetUrl: string, appName = 'Azhar Kashaf Center'): {
   subject: string;
   html: string;
   text: string;
@@ -127,7 +127,7 @@ export function buildStorageAlertEmail(params: {
   triggerPct: number;
   appName?: string;
 }): { subject: string; html: string; text: string } {
-  const appName = params.appName ?? 'Captain Kashaf Center';
+  const appName = params.appName ?? 'Azhar Kashaf Center';
   const usedGb = (params.usedBytes / (1024 ** 3)).toFixed(2);
   const limitGb = (params.limitBytes / (1024 ** 3)).toFixed(1);
   const pct = ((params.usedBytes / params.limitBytes) * 100).toFixed(1);
@@ -150,7 +150,7 @@ export function buildEmailChangeOtpEmail(params: {
   newEmailMasked: string;
   appName?: string;
 }): { subject: string; html: string; text: string } {
-  const appName = params.appName ?? 'Captain Kashaf Center';
+  const appName = params.appName ?? 'Azhar Kashaf Center';
   return {
     subject: `${appName} — Owner Email Change Verification Code`,
     text: `Your 6-digit verification code to change the ${appName} owner email to ${params.newEmailMasked} is: ${params.otp}\n\nThis code expires in 10 minutes and can only be used once.\nIf you did not request this change, secure your admin account immediately.`,
@@ -170,7 +170,7 @@ export function buildEmailChangedNoticeEmail(params: {
   newEmailMasked: string;
   appName?: string;
 }): { subject: string; html: string; text: string } {
-  const appName = params.appName ?? 'Captain Kashaf Center';
+  const appName = params.appName ?? 'Azhar Kashaf Center';
   return {
     subject: `${appName} — Owner Email Address Changed`,
     text: `Security notice: The owner email for ${appName} was changed from ${params.oldEmailMasked} to ${params.newEmailMasked}.\n\nIf you did not authorize this change, please contact support and revoke all active sessions immediately.`,

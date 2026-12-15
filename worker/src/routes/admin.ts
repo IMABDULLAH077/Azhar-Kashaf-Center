@@ -60,7 +60,7 @@ const EMAIL_CHANGE_COOLDOWN_MS = EMAIL_CHANGE_COOLDOWN_DAYS * 24 * 60 * 60 * 100
 const SECURITY_CODE_FAIL_LIMIT = 5;
 const SECURITY_CODE_FAIL_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const SECURITY_CODE_LOCK_WINDOW_MS = 30 * 60 * 1000; // 30 minutes
-const REQUIRED_CSRF_HEADER = 'CaptainKashafAdmin';
+const REQUIRED_CSRF_HEADER = 'AzharKashafAdmin';
 
 function maskEmail(email: string): string {
   const trimmed = email.trim();
@@ -619,7 +619,7 @@ export function createAdminRoutes() {
 
         const baseFrontend = (c.env.FRONTEND_URL ?? new URL(c.req.url).origin).replace(/\/+$/, '');
         const resetUrl = `${baseFrontend}/#/admin/reset?token=${encodeURIComponent(rawToken)}`;
-        const emailContent = buildPasswordResetEmail(resetUrl, c.env.APP_NAME ?? 'Captain Kashaf Center');
+        const emailContent = buildPasswordResetEmail(resetUrl, c.env.APP_NAME ?? 'Azhar Kashaf Center');
         await sendEmail(c.env, { to: ownerEmail, ...emailContent });
       }
     }

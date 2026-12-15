@@ -47,7 +47,7 @@ export function ReportPage() {
               Report Abuse or Unsafe Link
             </h1>
             <p className="text-xs ck-text-muted mt-0.5">
-              Help keep Captain Kashaf Center safe by flagging suspicious QR links.
+              Help keep Azhar Kashaf Center safe by flagging suspicious QR links.
             </p>
           </div>
         </div>

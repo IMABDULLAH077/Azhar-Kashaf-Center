@@ -362,7 +362,7 @@ describe('Admin Dashboard V2 Frontend Components & Helpers', () => {
         })
       )
     );
-    expect(dashboardHtml).toContain('Captain Kashaf Center');
+    expect(dashboardHtml).toContain('Azhar Kashaf Center');
     expect(dashboardHtml).toContain('Files and Links');
     expect(dashboardHtml).toContain('Abuse Reports');
     expect(dashboardHtml).toContain('Cleanup and Login Logs');

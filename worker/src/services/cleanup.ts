@@ -493,7 +493,7 @@ export async function maybeSendStorageAlert(env: Env, now = Date.now()): Promise
     usedBytes: stats.total_bytes,
     limitBytes: STORAGE_LIMIT_BYTES,
     triggerPct: stats.trigger_pct,
-    appName: env.APP_NAME ?? 'Captain Kashaf Center',
+    appName: env.APP_NAME ?? 'Azhar Kashaf Center',
   });
 
   const sent = await sendEmail(env, {

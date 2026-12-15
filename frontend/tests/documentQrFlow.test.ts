@@ -138,7 +138,7 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
       const record: CreatedQrRecord = {
         id,
         type: 'document',
-        shortUrl: `https://captain-kashaf-center.worker-hub.workers.dev/f/${id}`,
+        shortUrl: `https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/${id}`,
         deleteToken: 'del-token-orig',
         originalName: file.name,
         sizeBytes: file.size,
@@ -176,9 +176,9 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
 
     // The QR inside the downloaded PDF must decode with jsQR to the uppercase alphanumeric payload
     const decodedInPdf = await decodeEmbeddedQrFromPdfBytes(generated.outputPdfBytes);
-    expect(decodedInPdf).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/A7K2ORIG');
-    expect(generated.qrPayload).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/A7K2ORIG');
-    expect(generated.shortUrl).toBe('https://captain-kashaf-center.worker-hub.workers.dev/f/A7k2Orig');
+    expect(decodedInPdf).toBe('HTTPS://AZHAR-KASHAF-CENTER.CAPTAIN-KASHAF-WORKER.WORKERS.DEV/F/A7K2ORIG');
+    expect(generated.qrPayload).toBe('HTTPS://AZHAR-KASHAF-CENTER.CAPTAIN-KASHAF-WORKER.WORKERS.DEV/F/A7K2ORIG');
+    expect(generated.shortUrl).toBe('https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/A7k2Orig');
     expect(generated.outputFilename).toBe('report.pdf');
 
     // Stored original bytes stay clean (0 QR images); downloaded PDF uses crisp vector QR path (0 raster QR images)
@@ -224,7 +224,7 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
         const record: CreatedQrRecord = {
           id,
           type: 'document',
-          shortUrl: `https://captain-kashaf-center.worker-hub.workers.dev/f/${id}`,
+          shortUrl: `https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/${id}`,
           deleteToken: 'del-token-conv',
           originalName: file.name,
           sizeBytes: file.size,
@@ -273,8 +273,8 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
 
     // Embedded QR points directly to the uppercase alphanumeric short link payload
     const decodedInPdf = await decodeEmbeddedQrFromPdfBytes(generated.outputPdfBytes);
-    expect(decodedInPdf).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/CONVPDF9');
-    expect(generated.qrPayload).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/CONVPDF9');
+    expect(decodedInPdf).toBe('HTTPS://AZHAR-KASHAF-CENTER.CAPTAIN-KASHAF-WORKER.WORKERS.DEV/F/CONVPDF9');
+    expect(generated.qrPayload).toBe('HTTPS://AZHAR-KASHAF-CENTER.CAPTAIN-KASHAF-WORKER.WORKERS.DEV/F/CONVPDF9');
     expect(await countPdfImages(generated.outputPdfBytes)).toBe(0);
   });
 
@@ -295,7 +295,7 @@ describe('Edit QR in File Flow (QR targets original uploaded file)', () => {
     const record: CreatedQrRecord = {
       id: 'ExactId1',
       type: 'document',
-      shortUrl: 'https://captain-kashaf-center.worker-hub.workers.dev/f/ExactId1',
+      shortUrl: 'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/ExactId1',
       deleteToken: 'del-1',
       originalName: '$RA1IY0T - سائق محمد.pdf',
       sizeBytes: pdfBytes.byteLength,

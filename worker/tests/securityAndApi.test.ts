@@ -10,7 +10,7 @@ import { getUploadRateLimitConfig, UPLOAD_RATE_LIMIT_CONFIG } from '../src/servi
 import { createTestEnv } from './helpers/mockCloudflare';
 
 const ORIGIN = 'https://owner.github.io';
-const CSRF = 'CaptainKashafAdmin';
+const CSRF = 'AzharKashafAdmin';
 const ENC = new TextEncoder();
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 const PDF_BYTES = ENC.encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF');
@@ -459,7 +459,7 @@ describe('Public API & Security Verification (Part D7)', () => {
         },
         body: JSON.stringify({
           email: 'darkjutt7777@gmail.com',
-          password: 'Captain-Kashaf-Secure-Passphrase-2026!',
+          password: 'Azhar-Kashaf-Secure-Passphrase-2026!',
         }),
       },
       env

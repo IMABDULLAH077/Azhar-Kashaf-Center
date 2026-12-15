@@ -1425,7 +1425,7 @@ export function PdfQrPlacementPanel({
         <ConfirmDialog
           open={deleteDialogOpen}
           title="Delete This Uploaded Item?"
-          description={`This will permanently remove "${documentName || 'this document'}" from Captain Kashaf Center storage. Any QR code printed from this file will stop opening it.`}
+          description={`This will permanently remove "${documentName || 'this document'}" from Azhar Kashaf Center storage. Any QR code printed from this file will stop opening it.`}
           confirmLabel="Permanently Delete"
           cancelLabel="Cancel"
           danger={true}

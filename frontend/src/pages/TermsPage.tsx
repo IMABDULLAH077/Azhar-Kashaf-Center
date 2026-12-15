@@ -22,7 +22,7 @@ export function TermsPage() {
               Terms &amp; Privacy Notice
             </h1>
             <p className="font-mono text-xs ck-text-muted">
-              Captain Kashaf Center &mdash; QR Code Service
+              Azhar Kashaf Center &mdash; QR Code Service
             </p>
           </div>
         </div>

@@ -285,14 +285,14 @@ export function AdminDashboard({ ownerEmail, onLoggedOut }: AdminDashboardProps)
           <Link to="/" className="flex items-center gap-3 shrink-0 group">
             <div className="rounded-xl px-1.5 py-1 bg-white/95 ring-1 ring-[#E8B94F]/35 shadow-xs shrink-0">
               <img
-                src="./logo-ck.png"
-                alt="Captain Kashaf Center Logo"
+                src="./logo-ak.png"
+                alt="Azhar Kashaf Center Logo"
                 className="h-7 w-auto object-contain transition-transform duration-150 group-hover:scale-105"
               />
             </div>
             <div className="leading-tight">
               <div className="text-sm sm:text-base font-semibold tracking-tight text-[var(--rc-text)]">
-                Captain Kashaf Center
+                Azhar Kashaf Center
               </div>
               <div className="rc-label-caps text-[10px] text-[var(--rc-gold)]">
                 QR Code Service
@@ -836,7 +836,7 @@ export function AdminDashboard({ ownerEmail, onLoggedOut }: AdminDashboardProps)
             </Link>
           </div>
           <div className="font-mono text-[11px] text-[var(--rc-text-muted)]">
-            &copy; {new Date().getFullYear()} Captain Kashaf Center. All rights reserved.
+            &copy; {new Date().getFullYear()} Azhar Kashaf Center. All rights reserved.
           </div>
         </div>
       </footer>

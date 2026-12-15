@@ -385,10 +385,10 @@ describe('PDF Editor Geometry, Coordinates, Security & Deduplication', () => {
   });
 
   it('verifies generated QR PNG embedded into PDF decodes back to the uppercase short link payload', async () => {
-    const originalShortUrl = 'https://captain-kashaf-center.worker-hub.workers.dev/f/OrigUrl99';
+    const originalShortUrl = 'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/OrigUrl99';
     const qr = makeSampleQrPng(originalShortUrl);
     const decoded = jsQR(qr.rgba, qr.width, qr.height, { inversionAttempts: 'dontInvert' });
-    expect(decoded?.data).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/ORIGURL99');
+    expect(decoded?.data).toBe('HTTPS://AZHAR-KASHAF-CENTER.CAPTAIN-KASHAF-WORKER.WORKERS.DEV/F/ORIGURL99');
 
     const doc = await PDFDocument.create();
     doc.addPage([595.28, 841.89]);
@@ -408,10 +408,10 @@ describe('PDF Editor Geometry, Coordinates, Security & Deduplication', () => {
   });
 
   it('keeps original PDF bytes clean (no QR) when embedding QR and when regenerating a new version', async () => {
-    const originalShortUrl = 'https://captain-kashaf-center.worker-hub.workers.dev/f/OrigDoc01';
+    const originalShortUrl = 'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/OrigDoc01';
     const qr = makeSampleQrPng(originalShortUrl);
     const decoded = jsQR(qr.rgba, qr.width, qr.height, { inversionAttempts: 'dontInvert' });
-    expect(decoded?.data).toBe('HTTPS://CAPTAIN-KASHAF-CENTER.WORKER-HUB.WORKERS.DEV/F/ORIGDOC01');
+    expect(decoded?.data).toBe('HTTPS://AZHAR-KASHAF-CENTER.CAPTAIN-KASHAF-WORKER.WORKERS.DEV/F/ORIGDOC01');
 
     const doc = await PDFDocument.create();
     doc.addPage([595.28, 841.89]);
@@ -580,7 +580,7 @@ describe('Arabic/Scanned, Cropped, Multi-Page, Large PDFs & Dark Content Detecti
 
   it('places QR accurately on rotated scanned PDFs (90° & 270°) without re-rendering scan image', async () => {
     const scanPng = makeSyntheticScanPng(600, 800);
-    const qr = makeSampleQrPng('https://captain-kashaf-center.worker-hub.workers.dev/f/ScanAr99');
+    const qr = makeSampleQrPng('https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/ScanAr99');
 
     for (const rot of [90, 270] as const) {
       const doc = await PDFDocument.create();
@@ -639,7 +639,7 @@ describe('Arabic/Scanned, Cropped, Multi-Page, Large PDFs & Dark Content Detecti
   });
 
   it('places QR on any chosen page of a multi-page PDF and restores saved corner/size across PDFs', async () => {
-    const qr = makeSampleQrPng('https://captain-kashaf-center.worker-hub.workers.dev/f/Multi5Pg');
+    const qr = makeSampleQrPng('https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/Multi5Pg');
     const doc = await PDFDocument.create();
     // Mix of portrait, rotated landscape, cropped, and letter pages
     doc.addPage([595.28, 841.89]);
@@ -685,7 +685,7 @@ describe('Arabic/Scanned, Cropped, Multi-Page, Large PDFs & Dark Content Detecti
 
   it('enforces safe minimum size on high-DPI large scanned pages and keeps large PDF payload intact', async () => {
     const largeScanPng = makeSyntheticScanPng(1200, 1600, 250);
-    const qr = makeSampleQrPng('https://captain-kashaf-center.worker-hub.workers.dev/f/LargeScan');
+    const qr = makeSampleQrPng('https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/LargeScan');
 
     const doc = await PDFDocument.create();
     // High-DPI scanned page (2480 x 3508 pt) + 20 extra pages
@@ -813,7 +813,7 @@ describe('Multi-Page Toggles, Copy Actions, Saved Placement Reuse & Small-Page C
   });
 
   it('supports per-page toggle, copy to next/all pages, and embeds QR on every active page across mixed rotations', async () => {
-    const qr = makeSampleQrPng('https://captain-kashaf-center.worker-hub.workers.dev/f/Mixed4');
+    const qr = makeSampleQrPng('https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/Mixed4');
     const doc = await PDFDocument.create();
     doc.addPage([595.28, 841.89]); // Page 1: Portrait A4
     const p2 = doc.addPage([595.28, 841.89]);
@@ -999,7 +999,7 @@ describe('Multi-Page Toggles, Copy Actions, Saved Placement Reuse & Small-Page C
     const modMmAt05 = computePrintedModuleSizeMm(0.5, 33, 4);
     expect(modMmAt05).toBeCloseTo(5 / 41, 4); // ~0.12 mm < 0.4 mm (triggers warning without blocking)
 
-    const rawUrl = 'https://captain-kashaf-center.worker-hub.workers.dev/f/K8M2P9Q4X1Z';
+    const rawUrl = 'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/K8M2P9Q4X1Z';
     const built = buildQrPayload(rawUrl, { errorCorrection: 'M' });
     const matrix = matrixFromQrData(built.qr);
     expect(built.version).toBe(4);

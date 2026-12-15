@@ -15,10 +15,10 @@ export function Footer() {
       <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs ck-text-muted">
         <div className="flex items-center gap-3">
           <div className="rounded-lg px-1.5 py-0.5 dark:bg-[#F8FAFC] dark:ring-1 dark:ring-[#E8B94F]/35 shrink-0">
-            <img src="./logo-ck.png" alt="Captain Kashaf Center" className="h-5 w-auto" />
+            <img src="./logo-ak.png" alt="Azhar Kashaf Center" className="h-5 w-auto" />
           </div>
           <span className="font-display font-bold ck-text-main text-sm">
-            Captain Kashaf Center
+            Azhar Kashaf Center
           </span>
           <span className="hidden sm:inline ck-text-muted opacity-50">|</span>
           <span className="hidden sm:inline font-mono text-[11px]">
@@ -43,7 +43,7 @@ export function Footer() {
             </Link>
           </div>
           <span className="sm:hidden font-mono text-[11px] opacity-80">
-            &copy; {new Date().getFullYear()} Captain Kashaf Center
+            &copy; {new Date().getFullYear()} Azhar Kashaf Center
           </span>
         </div>
       </div>

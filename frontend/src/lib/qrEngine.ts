@@ -538,7 +538,7 @@ export function generateVerifiedQr(params: {
 /** Exports the QR code as an infinite-resolution vector PDF. */
 export async function downloadQrAsPdf(
   assets: GeneratedQrAssets,
-  filenameBase = 'captain-kashaf-qr'
+  filenameBase = 'azhar-kashaf-qr'
 ): Promise<void> {
   const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -553,7 +553,7 @@ export async function downloadQrAsPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
   doc.setTextColor('#0A1832');
-  doc.text('Captain Kashaf Center — QR Code Service', pageWidth / 2, 24, { align: 'center' });
+  doc.text('Azhar Kashaf Center — QR Code Service', pageWidth / 2, 24, { align: 'center' });
 
   doc.setFillColor(assets.bgColor);
   doc.rect(startX, startY, qrBlockMm, qrBlockMm, 'F');

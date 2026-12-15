@@ -1,4 +1,4 @@
-# Captain Kashaf Center - Search Engine Crawling Rules
+# Azhar Kashaf Center - Search Engine Crawling Rules
 #
 # Note on HashRouter (#/admin, #/admin/reset):
 # URL fragments (#...) are never sent to servers by crawlers and cannot be

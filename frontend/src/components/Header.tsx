@@ -36,14 +36,14 @@ export function Header() {
         >
           <div className="rounded-xl px-1.5 py-1 dark:bg-[#F8FAFC] dark:ring-1 dark:ring-[#E8B94F]/35 transition-colors shrink-0">
             <img
-              src="./logo-ck.png"
-              alt="Captain Kashaf Center Logo"
+              src="./logo-ak.png"
+              alt="Azhar Kashaf Center Logo"
               className="h-8 w-auto object-contain transition-transform duration-150 group-hover:scale-105"
             />
           </div>
           <div className="leading-tight">
             <div className="font-display text-base sm:text-lg font-extrabold tracking-tight ck-text-main">
-              Captain Kashaf Center
+              Azhar Kashaf Center
             </div>
             <div className="font-mono text-[10px] sm:text-[11px] font-semibold tracking-[0.12em] uppercase ck-gold-text">
               QR Code Service

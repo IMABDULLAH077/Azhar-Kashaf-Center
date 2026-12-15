@@ -92,7 +92,7 @@ export function QRPreview({
     if (!assets || (!record && !textPayload)) return;
     const blob = new Blob([assets.svgString], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    triggerDownload(url, `captain-kashaf-qr-${fileSlug}-${assets.sizePx}px.svg`);
+    triggerDownload(url, `azhar-kashaf-qr-${fileSlug}-${assets.sizePx}px.svg`);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
@@ -323,7 +323,7 @@ export function QRPreview({
                 onClick={() =>
                   triggerDownload(
                     assets.pngDataUrl,
-                    `captain-kashaf-qr-${fileSlug}-${assets.sizePx}px.png`
+                    `azhar-kashaf-qr-${fileSlug}-${assets.sizePx}px.png`
                   )
                 }
                 title={`Download PNG (${assets.exportPngSizePx} × ${assets.exportPngSizePx} px, ${assets.modulePx} px/module)`}
@@ -351,7 +351,7 @@ export function QRPreview({
                 onClick={() =>
                   triggerDownload(
                     assets.jpgDataUrl,
-                    `captain-kashaf-qr-${fileSlug}-${assets.sizePx}px.jpg`
+                    `azhar-kashaf-qr-${fileSlug}-${assets.sizePx}px.jpg`
                   )
                 }
                 title={`Download JPG (${assets.sizePx} × ${assets.sizePx} px)`}
@@ -363,7 +363,7 @@ export function QRPreview({
 
               <button
                 type="button"
-                onClick={() => downloadQrAsPdf(assets, `captain-kashaf-qr-${fileSlug}`)}
+                onClick={() => downloadQrAsPdf(assets, `azhar-kashaf-qr-${fileSlug}`)}
                 title="Download Print PDF"
                 className="ck-btn-secondary py-2 px-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 cursor-pointer"
               >
@@ -395,7 +395,7 @@ export function QRPreview({
                   onClick={() =>
                     triggerDownload(
                       assets.transparentPngDataUrl,
-                      `captain-kashaf-qr-transparent-${fileSlug}-${assets.sizePx}px.png`
+                      `azhar-kashaf-qr-transparent-${fileSlug}-${assets.sizePx}px.png`
                     )
                   }
                   className="ck-btn-secondary flex-1 py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"

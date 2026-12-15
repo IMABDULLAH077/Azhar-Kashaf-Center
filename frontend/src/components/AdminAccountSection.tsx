@@ -157,7 +157,7 @@ export function AdminAccountSection({
   const handleDownloadSecurityCode = () => {
     if (!generatedCodeModal) return;
     const content = [
-      'Captain Kashaf Center — Owner Security Code',
+      'Azhar Kashaf Center — Owner Security Code',
       '===========================================',
       `Security Code: ${generatedCodeModal}`,
       `Generated At:  ${new Date().toISOString()}`,
@@ -171,7 +171,7 @@ export function AdminAccountSection({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'captain-kashaf-security-code.txt';
+    a.download = 'azhar-kashaf-security-code.txt';
     document.body.appendChild(a);
     a.click();
     a.remove();

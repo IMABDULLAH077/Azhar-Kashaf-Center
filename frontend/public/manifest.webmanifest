@@ -1,6 +1,6 @@
 {
-  "name": "Captain Kashaf Center — QR Code Service",
-  "short_name": "Captain Kashaf Center",
+  "name": "Azhar Kashaf Center — QR Code Service",
+  "short_name": "Azhar Kashaf Center",
   "description": "Turn any link, image, document, or text into a scannable QR code.",
   "start_url": "./",
   "scope": "./",
@@ -9,13 +9,13 @@
   "theme_color": "#0A1832",
   "icons": [
     {
-      "src": "./icons/icon-ck-192.png",
+      "src": "./icons/icon-ak-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any maskable"
     },
     {
-      "src": "./icons/icon-ck-512.png",
+      "src": "./icons/icon-ak-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
