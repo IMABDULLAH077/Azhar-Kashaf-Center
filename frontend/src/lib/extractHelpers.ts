@@ -646,6 +646,23 @@ export function buildExtractCsvContent(
   return lines.join('\r\n');
 }
 
+export interface PdfSourceRef {
+  file: File;
+  sha256: string;
+}
+
+export interface SourcePreviewState {
+  title: string;
+  pageTag?: string;
+  url: string | null;
+  kind: 'image' | 'pdf' | 'text';
+  currentPage: number;
+  totalPages: number;
+  loadingPage: boolean;
+  pdfSource?: PdfSourceRef;
+  imageUrls?: string[];
+}
+
 export function clampPreviewPage(page: number, totalPages: number): number {
   const safeTotal = Math.max(1, Math.floor(totalPages || 1));
   const safePage = Number.isFinite(page) ? Math.floor(page) : 1;
@@ -675,4 +692,81 @@ export function resolvePreviewImageSiblings(
   }
 
   return { urls, initialIndex };
+}
+
+/**
+ * Resolves the initial source preview state for a table row (used by both the
+ * standalone preview modal and the Edit Extracted Data modal's left panel).
+ */
+export function resolveInitialSourcePreview(params: {
+  row: Pick<
+    ExtractTableRow,
+    | 'rowId'
+    | 'jobId'
+    | 'fileId'
+    | 'parentFileId'
+    | 'parentFileName'
+    | 'fileName'
+    | 'thumbnailUrl'
+    | 'kind'
+    | 'pageNumber'
+  >;
+  allRows: ReadonlyArray<
+    Pick<ExtractTableRow, 'rowId' | 'jobId' | 'fileId' | 'parentFileId' | 'thumbnailUrl'>
+  >;
+  pdfSource?: PdfSourceRef;
+}): SourcePreviewState {
+  const { row, allRows, pdfSource } = params;
+  const pageTag = row.pageNumber ? `p.${row.pageNumber}` : undefined;
+
+  if (pdfSource) {
+    const initialPage = Math.max(1, row.pageNumber ?? 1);
+    return {
+      title: row.fileName,
+      pageTag,
+      url: row.thumbnailUrl,
+      kind: row.kind,
+      currentPage: initialPage,
+      totalPages: 1,
+      loadingPage: true,
+      pdfSource,
+    };
+  }
+
+  const siblings = resolvePreviewImageSiblings(allRows, row);
+  if (siblings.urls.length > 1) {
+    return {
+      title: row.parentFileName || row.fileName,
+      pageTag,
+      url: siblings.urls[siblings.initialIndex] ?? row.thumbnailUrl,
+      kind: row.kind,
+      currentPage: siblings.initialIndex + 1,
+      totalPages: siblings.urls.length,
+      loadingPage: false,
+      imageUrls: siblings.urls,
+    };
+  }
+
+  return {
+    title: row.fileName,
+    pageTag,
+    url: row.thumbnailUrl,
+    kind: row.kind,
+    currentPage: 1,
+    totalPages: 1,
+    loadingPage: false,
+  };
+}
+
+/**
+ * Returns false when focus is inside an editable form control so Left/Right
+ * arrow keys continue to move the text cursor instead of flipping preview pages.
+ */
+export function shouldHandlePreviewArrowKey(
+  target: { tagName?: string; isContentEditable?: boolean } | null
+): boolean {
+  if (!target) return true;
+  if (target.isContentEditable) return false;
+  const tag = (target.tagName || '').toUpperCase();
+  return tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT';
 }

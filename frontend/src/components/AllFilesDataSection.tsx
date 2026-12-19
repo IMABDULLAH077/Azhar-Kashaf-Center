@@ -46,10 +46,12 @@ import {
   getQuotaTubeTone,
   getShortModelBadge,
   loadExtractModelPrefs,
-  resolvePreviewImageSiblings,
+  resolveInitialSourcePreview,
   saveExtractModelPrefs,
+  shouldHandlePreviewArrowKey,
   type DuplicateIdRemoval,
   type ExtractTableRow,
+  type SourcePreviewState,
 } from '../lib/extractHelpers';
 import { useHomeSection } from '../lib/homeSectionContext';
 import {
@@ -328,22 +330,15 @@ export function AllFilesDataSection() {
   const [editIdNumber, setEditIdNumber] = useState('');
   const [editIdType, setEditIdType] = useState<ExtractedIdType | ''>('');
   const [editNationality, setEditNationality] = useState('');
+  const [editPreview, setEditPreview] = useState<SourcePreviewState | null>(null);
+  const [editPreviewZoomed, setEditPreviewZoomed] = useState(false);
 
   const [deleteConfirmRow, setDeleteConfirmRow] = useState<ExtractTableRow | null>(null);
   const [reextractConfirm, setReextractConfirm] = useState<{
     row: ExtractTableRow;
     tryNextModel: boolean;
   } | null>(null);
-  const [previewModal, setPreviewModal] = useState<{
-    title: string;
-    url: string | null;
-    kind: 'image' | 'pdf' | 'text';
-    currentPage: number;
-    totalPages: number;
-    loadingPage: boolean;
-    pdfSource?: { file: File; sha256: string };
-    imageUrls?: string[];
-  } | null>(null);
+  const [previewModal, setPreviewModal] = useState<SourcePreviewState | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rowsRef = useRef<ExtractTableRow[]>([]);
@@ -353,6 +348,7 @@ export function AllFilesDataSection() {
   const localFilesByJobIdRef = useRef<Map<string, File>>(new Map());
   const originalPdfSourcesRef = useRef<Map<string, { file: File; sha256: string }>>(new Map());
   const previewReqIdRef = useRef<number>(0);
+  const editPreviewReqIdRef = useRef<number>(0);
   const previewTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const cleanedRemovedRowIdsRef = useRef<Set<string>>(new Set());
   const sessionCacheRef = useRef<SessionExtractionCache>(new Map());
@@ -1218,12 +1214,115 @@ export function AllFilesDataSection() {
     void triggerReextract(row, tryNextModel);
   };
 
+  const openSourcePreviewForState = useCallback(
+    (
+      row: ExtractTableRow,
+      setState: React.Dispatch<React.SetStateAction<SourcePreviewState | null>>,
+      reqIdRef: React.MutableRefObject<number>
+    ) => {
+      const sourceKey = `${row.parentFileId}::${row.archivePath ?? ''}`;
+      const pdfSource = row.kind === 'pdf' ? originalPdfSourcesRef.current.get(sourceKey) : undefined;
+      const initial = resolveInitialSourcePreview({
+        row,
+        allRows: rowsRef.current,
+        pdfSource,
+      });
+      setState(initial);
+
+      if (initial.pdfSource) {
+        const reqId = ++reqIdRef.current;
+        const activePdfSource = initial.pdfSource;
+        void renderPdfPagePreviewUrl({
+          file: activePdfSource.file,
+          pdfSha256: activePdfSource.sha256,
+          pageNumber: initial.currentPage,
+        }).then((rendered) => {
+          if (reqIdRef.current !== reqId) return;
+          setState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  url: rendered.url ?? prev.url,
+                  currentPage: rendered.pageNumber,
+                  totalPages: rendered.pageCount,
+                  loadingPage: false,
+                }
+              : null
+          );
+        });
+      }
+    },
+    []
+  );
+
+  const navigateSourcePreviewState = useCallback(
+    (
+      setState: React.Dispatch<React.SetStateAction<SourcePreviewState | null>>,
+      reqIdRef: React.MutableRefObject<number>,
+      targetPage: number
+    ) => {
+      setState((prev) => {
+        if (!prev || prev.totalPages <= 1) return prev;
+        const nextPage = clampPreviewPage(targetPage, prev.totalPages);
+        if (nextPage === prev.currentPage) return prev;
+
+        if (prev.imageUrls) {
+          return {
+            ...prev,
+            currentPage: nextPage,
+            url: prev.imageUrls[nextPage - 1] ?? prev.url,
+            loadingPage: false,
+          };
+        }
+
+        if (prev.pdfSource) {
+          const reqId = ++reqIdRef.current;
+          const pdfSource = prev.pdfSource;
+          void renderPdfPagePreviewUrl({
+            file: pdfSource.file,
+            pdfSha256: pdfSource.sha256,
+            pageNumber: nextPage,
+          }).then((rendered) => {
+            if (reqIdRef.current !== reqId) return;
+            setState((curr) =>
+              curr
+                ? {
+                    ...curr,
+                    url: rendered.url ?? curr.url,
+                    currentPage: rendered.pageNumber,
+                    totalPages: rendered.pageCount,
+                    loadingPage: false,
+                  }
+                : null
+            );
+          });
+          return {
+            ...prev,
+            currentPage: nextPage,
+            loadingPage: true,
+          };
+        }
+
+        return prev;
+      });
+    },
+    []
+  );
+
+  const closeEditModal = useCallback(() => {
+    setEditingRow(null);
+    setEditPreview(null);
+    setEditPreviewZoomed(false);
+  }, []);
+
   const openEditModal = (row: ExtractTableRow) => {
     setEditingRow(row);
     setEditName(row.name ?? '');
     setEditIdNumber(row.idNumber ?? '');
     setEditIdType(row.idType ?? '');
     setEditNationality(row.nationality ?? '');
+    setEditPreviewZoomed(false);
+    openSourcePreviewForState(row, setEditPreview, editPreviewReqIdRef);
   };
 
   const handleSaveEdit = (e: React.FormEvent) => {
@@ -1242,7 +1341,7 @@ export function AllFilesDataSection() {
         prev.rows.map((r) => (r.rowId === editingRow.rowId ? updatedRow : r))
       )
     );
-    setEditingRow(null);
+    closeEditModal();
   };
 
   const handleConfirmDeleteRow = async () => {
@@ -1427,116 +1526,52 @@ export function AllFilesDataSection() {
 
   const openRowPreview = useCallback(
     (row: ExtractTableRow) => {
-      const sourceKey = `${row.parentFileId}::${row.archivePath ?? ''}`;
-      const pdfSource = row.kind === 'pdf' ? originalPdfSourcesRef.current.get(sourceKey) : undefined;
-      if (pdfSource) {
-        const initialPage = Math.max(1, row.pageNumber ?? 1);
-        const reqId = ++previewReqIdRef.current;
-        setPreviewModal({
-          title: row.fileName,
-          url: row.thumbnailUrl,
-          kind: row.kind,
-          currentPage: initialPage,
-          totalPages: 1,
-          loadingPage: true,
-          pdfSource,
-        });
-        void renderPdfPagePreviewUrl({
-          file: pdfSource.file,
-          pdfSha256: pdfSource.sha256,
-          pageNumber: initialPage,
-        }).then((rendered) => {
-          if (previewReqIdRef.current !== reqId) return;
-          setPreviewModal((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  url: rendered.url ?? prev.url,
-                  currentPage: rendered.pageNumber,
-                  totalPages: rendered.pageCount,
-                  loadingPage: false,
-                }
-              : null
-          );
-        });
-        return;
-      }
-
-      const siblings = resolvePreviewImageSiblings(rowsRef.current, row);
-      if (siblings.urls.length > 1) {
-        setPreviewModal({
-          title: row.parentFileName || row.fileName,
-          url: siblings.urls[siblings.initialIndex] ?? row.thumbnailUrl,
-          kind: row.kind,
-          currentPage: siblings.initialIndex + 1,
-          totalPages: siblings.urls.length,
-          loadingPage: false,
-          imageUrls: siblings.urls,
-        });
-        return;
-      }
-
-      setPreviewModal({
-        title: row.fileName,
-        url: row.thumbnailUrl,
-        kind: row.kind,
-        currentPage: 1,
-        totalPages: 1,
-        loadingPage: false,
-      });
+      openSourcePreviewForState(row, setPreviewModal, previewReqIdRef);
     },
-    []
+    [openSourcePreviewForState]
   );
 
   const goToPreviewPage = useCallback(
     (targetPage: number) => {
-      setPreviewModal((prev) => {
-        if (!prev || prev.totalPages <= 1) return prev;
-        const nextPage = clampPreviewPage(targetPage, prev.totalPages);
-        if (nextPage === prev.currentPage) return prev;
-
-        if (prev.imageUrls) {
-          return {
-            ...prev,
-            currentPage: nextPage,
-            url: prev.imageUrls[nextPage - 1] ?? prev.url,
-            loadingPage: false,
-          };
-        }
-
-        if (prev.pdfSource) {
-          const reqId = ++previewReqIdRef.current;
-          const pdfSource = prev.pdfSource;
-          void renderPdfPagePreviewUrl({
-            file: pdfSource.file,
-            pdfSha256: pdfSource.sha256,
-            pageNumber: nextPage,
-          }).then((rendered) => {
-            if (previewReqIdRef.current !== reqId) return;
-            setPreviewModal((curr) =>
-              curr
-                ? {
-                    ...curr,
-                    url: rendered.url ?? curr.url,
-                    currentPage: rendered.pageNumber,
-                    totalPages: rendered.pageCount,
-                    loadingPage: false,
-                  }
-                : null
-            );
-          });
-          return {
-            ...prev,
-            currentPage: nextPage,
-            loadingPage: true,
-          };
-        }
-
-        return prev;
-      });
+      navigateSourcePreviewState(setPreviewModal, previewReqIdRef, targetPage);
     },
-    []
+    [navigateSourcePreviewState]
   );
+
+  const goToEditPreviewPage = useCallback(
+    (targetPage: number) => {
+      navigateSourcePreviewState(setEditPreview, editPreviewReqIdRef, targetPage);
+    },
+    [navigateSourcePreviewState]
+  );
+
+  useEffect(() => {
+    if (!editingRow) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeEditModal();
+      } else if (
+        e.key === 'ArrowLeft' &&
+        editPreview &&
+        editPreview.totalPages > 1 &&
+        shouldHandlePreviewArrowKey(e.target as HTMLElement | null)
+      ) {
+        e.preventDefault();
+        goToEditPreviewPage(editPreview.currentPage - 1);
+      } else if (
+        e.key === 'ArrowRight' &&
+        editPreview &&
+        editPreview.totalPages > 1 &&
+        shouldHandlePreviewArrowKey(e.target as HTMLElement | null)
+      ) {
+        e.preventDefault();
+        goToEditPreviewPage(editPreview.currentPage + 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingRow, editPreview, closeEditModal, goToEditPreviewPage]);
 
   useEffect(() => {
     if (!previewModal) return;
@@ -2525,99 +2560,190 @@ export function AllFilesDataSection() {
         )}
       </div>
 
-      {/* Inline Edit Modal */}
+      {/* Inline Edit Modal (Two-Panel: Source Preview + Edit Form) */}
       {editingRow && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={handleSaveEdit}
-            className="ck-card w-full max-w-md p-5 space-y-4"
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={closeEditModal}
+        >
+          <div
+            className="ck-card w-full max-w-4xl max-h-[90vh] overflow-y-auto grid grid-cols-1 md:grid-cols-2"
+            onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold font-display ck-text-main">Edit Extracted Data</h3>
-              <button
-                type="button"
-                onClick={() => setEditingRow(null)}
-                className="p-1 rounded-lg ck-text-muted hover:text-[var(--ck-text)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold ck-text-muted mb-1">
-                  Full Name
-                </label>
-                <input
-                  type="text"
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  placeholder="e.g. Muhammad Ali Khan"
-                  className="ck-input w-full px-3 py-2 text-sm"
-                />
+            {/* Left Panel: Source Preview */}
+            <div className="p-5 border-b md:border-b-0 md:border-r ck-border-hairline flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold ck-text-muted truncate">
+                  {editPreview?.title || editingRow.fileName}
+                </span>
+                {editPreview?.pageTag && (
+                  <span className="text-xs font-bold text-[#D9A441] shrink-0">
+                    {editPreview.pageTag}
+                  </span>
+                )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold ck-text-muted mb-1">
-                    ID Number
-                  </label>
-                  <input
-                    type="text"
-                    value={editIdNumber}
-                    onChange={(e) => setEditIdNumber(e.target.value)}
-                    placeholder="e.g. AB1234567"
-                    className="ck-input w-full px-3 py-2 font-mono text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold ck-text-muted mb-1">
-                    ID Type
-                  </label>
-                  <select
-                    value={editIdType}
-                    onChange={(e) => setEditIdType(e.target.value as ExtractedIdType | '')}
-                    className="ck-input w-full px-3 py-2 text-sm bg-[var(--ck-surface-2)]"
+              <div className="relative ck-surface-recessed rounded-xl p-3 flex-1 flex items-center justify-center min-h-[240px] md:min-h-[320px] select-none">
+                {editPreview && editPreview.totalPages > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => goToEditPreviewPage(editPreview.currentPage - 1)}
+                    disabled={editPreview.currentPage <= 1}
+                    aria-label="Previous page"
+                    title="Previous page (Left arrow)"
+                    className="absolute left-3 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-slate-950/75 hover:bg-slate-950/90 border border-[#D9A441]/50 text-[#D9A441] flex items-center justify-center shadow-lg transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                   >
-                    <option value="">Auto / None</option>
-                    <option value="passport">Passport</option>
-                    <option value="iqama">Iqama</option>
-                    <option value="national_id">National ID</option>
-                    <option value="visa">Visa</option>
-                  </select>
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                )}
+
+                {editPreview?.url ? (
+                  <img
+                    src={editPreview.url}
+                    alt={editPreview.title}
+                    onClick={() => setEditPreviewZoomed((z) => !z)}
+                    title="Click to zoom"
+                    className={`max-h-[380px] w-auto object-contain rounded-lg transition-opacity cursor-zoom-in ${
+                      editPreview.loadingPage ? 'opacity-60' : 'opacity-100'
+                    }`}
+                  />
+                ) : editPreview?.loadingPage ? (
+                  <div className="text-xs ck-text-muted text-center py-8">Loading preview...</div>
+                ) : (
+                  <div className="text-xs ck-text-muted text-center space-y-2 py-8 px-4">
+                    <FileText className="w-8 h-8 mx-auto opacity-50" />
+                    <div>Source preview not available</div>
+                  </div>
+                )}
+
+                {editPreview && editPreview.totalPages > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => goToEditPreviewPage(editPreview.currentPage + 1)}
+                    disabled={editPreview.currentPage >= editPreview.totalPages}
+                    aria-label="Next page"
+                    title="Next page (Right arrow)"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-slate-950/75 hover:bg-slate-950/90 border border-[#D9A441]/50 text-[#D9A441] flex items-center justify-center shadow-lg transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                )}
+              </div>
+
+              {editPreview && editPreview.totalPages > 1 && (
+                <div className="flex items-center justify-center">
+                  <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-[var(--ck-surface-2)] ck-text-muted border ck-border-hairline">
+                    {editPreview.currentPage} / {editPreview.totalPages}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Right Panel: Edit Form */}
+            <form onSubmit={handleSaveEdit} className="p-5 flex flex-col justify-between gap-4">
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-base font-extrabold font-display ck-text-main">Edit Extracted Data</h3>
+                  <button
+                    type="button"
+                    onClick={closeEditModal}
+                    className="p-1 rounded-lg ck-text-muted hover:text-[var(--ck-text)] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold ck-text-muted mb-1">
+                      Full Name
+                    </label>
+                    <input
+                      type="text"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      placeholder="e.g. Muhammad Ali Khan"
+                      className="ck-input w-full px-3 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold ck-text-muted mb-1">
+                        ID Number
+                      </label>
+                      <input
+                        type="text"
+                        value={editIdNumber}
+                        onChange={(e) => setEditIdNumber(e.target.value)}
+                        placeholder="e.g. AB1234567"
+                        className="ck-input w-full px-3 py-2 font-mono text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold ck-text-muted mb-1">
+                        ID Type
+                      </label>
+                      <select
+                        value={editIdType}
+                        onChange={(e) => setEditIdType(e.target.value as ExtractedIdType | '')}
+                        className="ck-input w-full px-3 py-2 text-sm bg-[var(--ck-surface-2)]"
+                      >
+                        <option value="">Auto / None</option>
+                        <option value="passport">Passport</option>
+                        <option value="iqama">Iqama</option>
+                        <option value="national_id">National ID</option>
+                        <option value="visa">Visa</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold ck-text-muted mb-1">
+                      Nationality / Country
+                    </label>
+                    <input
+                      type="text"
+                      value={editNationality}
+                      onChange={(e) => setEditNationality(e.target.value)}
+                      placeholder="e.g. Pakistan"
+                      className="ck-input w-full px-3 py-2 text-sm"
+                    />
+                  </div>
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold ck-text-muted mb-1">
-                  Nationality / Country
-                </label>
-                <input
-                  type="text"
-                  value={editNationality}
-                  onChange={(e) => setEditNationality(e.target.value)}
-                  placeholder="e.g. Pakistan"
-                  className="ck-input w-full px-3 py-2 text-sm"
-                />
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={closeEditModal}
+                  className="ck-btn-secondary px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="ck-btn-primary px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  Save Changes
+                </button>
               </div>
-            </div>
+            </form>
+          </div>
+        </div>
+      )}
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditingRow(null)}
-                className="ck-btn-secondary px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="ck-btn-primary px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
-              >
-                Save Changes
-              </button>
-            </div>
-          </form>
+      {/* Zoomed Source Lightbox for Edit Modal */}
+      {editingRow && editPreviewZoomed && editPreview?.url && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4 cursor-zoom-out"
+          onClick={() => setEditPreviewZoomed(false)}
+        >
+          <img
+            src={editPreview.url}
+            alt={editPreview.title}
+            className="max-h-[92vh] max-w-[94vw] object-contain rounded-xl shadow-2xl"
+          />
         </div>
       )}
 
