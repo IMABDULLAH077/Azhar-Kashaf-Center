@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   Download,
@@ -32,6 +34,7 @@ import {
   applyManualEditNormalization,
   buildExtractCsvContent,
   buildExtractDedupSummary,
+  clampPreviewPage,
   compareExtractRows,
   deduplicateRowsById,
   DEFAULT_GEMINI_MODELS,
@@ -43,6 +46,7 @@ import {
   getQuotaTubeTone,
   getShortModelBadge,
   loadExtractModelPrefs,
+  resolvePreviewImageSiblings,
   saveExtractModelPrefs,
   type DuplicateIdRemoval,
   type ExtractTableRow,
@@ -67,6 +71,7 @@ import {
   isDisplayableImageMime,
   optimizeImageForExtraction,
   preparePdfExtractionPages,
+  renderPdfPagePreviewUrl,
 } from '../lib/pdfClient';
 import { unpackZipInBrowser } from '../lib/zipClient';
 
@@ -333,6 +338,11 @@ export function AllFilesDataSection() {
     title: string;
     url: string | null;
     kind: 'image' | 'pdf' | 'text';
+    currentPage: number;
+    totalPages: number;
+    loadingPage: boolean;
+    pdfSource?: { file: File; sha256: string };
+    imageUrls?: string[];
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -341,6 +351,9 @@ export function AllFilesDataSection() {
 
   const createdObjectUrlsRef = useRef<Set<string>>(new Set());
   const localFilesByJobIdRef = useRef<Map<string, File>>(new Map());
+  const originalPdfSourcesRef = useRef<Map<string, { file: File; sha256: string }>>(new Map());
+  const previewReqIdRef = useRef<number>(0);
+  const previewTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const cleanedRemovedRowIdsRef = useRef<Set<string>>(new Set());
   const sessionCacheRef = useRef<SessionExtractionCache>(new Map());
   const nextFileSeqRef = useRef<number>(0);
@@ -841,6 +854,10 @@ export function AllFilesDataSection() {
               const entrySeq = nextFileSeqRef.current++;
               if (entry.kind === 'pdf') {
                 const pdfSha256 = await computeFileSha256Hex(entry.file);
+                originalPdfSourcesRef.current.set(`${parentFileId}::${entry.archivePath}`, {
+                  file: entry.file,
+                  sha256: pdfSha256,
+                });
                 const pages = await preparePdfExtractionPages({ file: entry.file, pdfSha256 });
                 for (const pg of pages) {
                   const jobId = `job-${crypto.randomUUID()}`;
@@ -913,6 +930,10 @@ export function AllFilesDataSection() {
         if (ext === 'pdf') {
           const fileSeq = nextFileSeqRef.current++;
           const pdfSha256 = await computeFileSha256Hex(topFile);
+          originalPdfSourcesRef.current.set(`${parentFileId}::`, {
+            file: topFile,
+            sha256: pdfSha256,
+          });
           const pages = await preparePdfExtractionPages({ file: topFile, pdfSha256 });
           for (const pg of pages) {
             const jobId = `job-${crypto.randomUUID()}`;
@@ -1259,6 +1280,7 @@ export function AllFilesDataSection() {
   const handleClearAll = async () => {
     const current = rowsRef.current;
     localFilesByJobIdRef.current.clear();
+    originalPdfSourcesRef.current.clear();
     cleanedRemovedRowIdsRef.current.clear();
     sessionCacheRef.current.clear();
     nextFileSeqRef.current = 0;
@@ -1402,6 +1424,160 @@ export function AllFilesDataSection() {
     progressSummary.total > 0
       ? Math.round(((progressSummary.done + progressSummary.failed) / progressSummary.total) * 100)
       : 0;
+
+  const openRowPreview = useCallback(
+    (row: ExtractTableRow) => {
+      const sourceKey = `${row.parentFileId}::${row.archivePath ?? ''}`;
+      const pdfSource = row.kind === 'pdf' ? originalPdfSourcesRef.current.get(sourceKey) : undefined;
+      if (pdfSource) {
+        const initialPage = Math.max(1, row.pageNumber ?? 1);
+        const reqId = ++previewReqIdRef.current;
+        setPreviewModal({
+          title: row.fileName,
+          url: row.thumbnailUrl,
+          kind: row.kind,
+          currentPage: initialPage,
+          totalPages: 1,
+          loadingPage: true,
+          pdfSource,
+        });
+        void renderPdfPagePreviewUrl({
+          file: pdfSource.file,
+          pdfSha256: pdfSource.sha256,
+          pageNumber: initialPage,
+        }).then((rendered) => {
+          if (previewReqIdRef.current !== reqId) return;
+          setPreviewModal((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  url: rendered.url ?? prev.url,
+                  currentPage: rendered.pageNumber,
+                  totalPages: rendered.pageCount,
+                  loadingPage: false,
+                }
+              : null
+          );
+        });
+        return;
+      }
+
+      const siblings = resolvePreviewImageSiblings(rowsRef.current, row);
+      if (siblings.urls.length > 1) {
+        setPreviewModal({
+          title: row.parentFileName || row.fileName,
+          url: siblings.urls[siblings.initialIndex] ?? row.thumbnailUrl,
+          kind: row.kind,
+          currentPage: siblings.initialIndex + 1,
+          totalPages: siblings.urls.length,
+          loadingPage: false,
+          imageUrls: siblings.urls,
+        });
+        return;
+      }
+
+      setPreviewModal({
+        title: row.fileName,
+        url: row.thumbnailUrl,
+        kind: row.kind,
+        currentPage: 1,
+        totalPages: 1,
+        loadingPage: false,
+      });
+    },
+    []
+  );
+
+  const goToPreviewPage = useCallback(
+    (targetPage: number) => {
+      setPreviewModal((prev) => {
+        if (!prev || prev.totalPages <= 1) return prev;
+        const nextPage = clampPreviewPage(targetPage, prev.totalPages);
+        if (nextPage === prev.currentPage) return prev;
+
+        if (prev.imageUrls) {
+          return {
+            ...prev,
+            currentPage: nextPage,
+            url: prev.imageUrls[nextPage - 1] ?? prev.url,
+            loadingPage: false,
+          };
+        }
+
+        if (prev.pdfSource) {
+          const reqId = ++previewReqIdRef.current;
+          const pdfSource = prev.pdfSource;
+          void renderPdfPagePreviewUrl({
+            file: pdfSource.file,
+            pdfSha256: pdfSource.sha256,
+            pageNumber: nextPage,
+          }).then((rendered) => {
+            if (previewReqIdRef.current !== reqId) return;
+            setPreviewModal((curr) =>
+              curr
+                ? {
+                    ...curr,
+                    url: rendered.url ?? curr.url,
+                    currentPage: rendered.pageNumber,
+                    totalPages: rendered.pageCount,
+                    loadingPage: false,
+                  }
+                : null
+            );
+          });
+          return {
+            ...prev,
+            currentPage: nextPage,
+            loadingPage: true,
+          };
+        }
+
+        return prev;
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!previewModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPreviewModal(null);
+      } else if (e.key === 'ArrowLeft' && previewModal.totalPages > 1) {
+        e.preventDefault();
+        goToPreviewPage(previewModal.currentPage - 1);
+      } else if (e.key === 'ArrowRight' && previewModal.totalPages > 1) {
+        e.preventDefault();
+        goToPreviewPage(previewModal.currentPage + 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewModal, goToPreviewPage]);
+
+  const handlePreviewTouchStart = (e: React.TouchEvent) => {
+    const t = e.touches[0];
+    if (!t) return;
+    previewTouchStartRef.current = { x: t.clientX, y: t.clientY };
+  };
+
+  const handlePreviewTouchEnd = (e: React.TouchEvent) => {
+    const start = previewTouchStartRef.current;
+    previewTouchStartRef.current = null;
+    if (!start || !previewModal || previewModal.totalPages <= 1) return;
+    const t = e.changedTouches[0];
+    if (!t) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) {
+      if (dx < 0) {
+        goToPreviewPage(previewModal.currentPage + 1);
+      } else {
+        goToPreviewPage(previewModal.currentPage - 1);
+      }
+    }
+  };
 
   return (
     <section className="max-w-[1200px] mx-auto px-4 sm:px-6 space-y-6 pb-6">
@@ -2014,13 +2190,7 @@ export function AllFilesDataSection() {
                           />
                           <button
                             type="button"
-                            onClick={() =>
-                              setPreviewModal({
-                                title: row.fileName,
-                                url: row.thumbnailUrl,
-                                kind: row.kind,
-                              })
-                            }
+                            onClick={() => openRowPreview(row)}
                             title="Preview file"
                             className="w-10 h-10 rounded-lg border ck-border-hairline bg-[var(--ck-surface-2)] overflow-hidden flex items-center justify-center shrink-0 cursor-pointer hover:border-[#D9A441] transition"
                           >
@@ -2537,12 +2707,31 @@ export function AllFilesDataSection() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="ck-surface-recessed rounded-xl p-4 flex items-center justify-center min-h-[220px]">
+            <div
+              className="relative ck-surface-recessed rounded-xl p-4 flex items-center justify-center min-h-[220px] select-none"
+              onTouchStart={handlePreviewTouchStart}
+              onTouchEnd={handlePreviewTouchEnd}
+            >
+              {previewModal.totalPages > 1 && (
+                <button
+                  type="button"
+                  onClick={() => goToPreviewPage(previewModal.currentPage - 1)}
+                  disabled={previewModal.currentPage <= 1}
+                  aria-label="Previous page"
+                  title="Previous page (Left arrow)"
+                  className="absolute left-3 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-slate-950/75 hover:bg-slate-950/90 border border-[#D9A441]/50 text-[#D9A441] flex items-center justify-center shadow-lg transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
+
               {previewModal.url ? (
                 <img
                   src={previewModal.url}
                   alt={previewModal.title}
-                  className="max-h-[70vh] w-auto object-contain rounded-lg"
+                  className={`max-h-[70vh] w-auto object-contain rounded-lg transition-opacity ${
+                    previewModal.loadingPage ? 'opacity-60' : 'opacity-100'
+                  }`}
                 />
               ) : (
                 <div className="text-xs ck-text-muted text-center space-y-2">
@@ -2550,7 +2739,27 @@ export function AllFilesDataSection() {
                   <div>Preview thumbnail unavailable for this document format.</div>
                 </div>
               )}
+
+              {previewModal.totalPages > 1 && (
+                <button
+                  type="button"
+                  onClick={() => goToPreviewPage(previewModal.currentPage + 1)}
+                  disabled={previewModal.currentPage >= previewModal.totalPages}
+                  aria-label="Next page"
+                  title="Next page (Right arrow)"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-slate-950/75 hover:bg-slate-950/90 border border-[#D9A441]/50 text-[#D9A441] flex items-center justify-center shadow-lg transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              )}
             </div>
+            {previewModal.totalPages > 1 && (
+              <div className="flex items-center justify-center">
+                <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-[var(--ck-surface-2)] ck-text-muted border ck-border-hairline">
+                  {previewModal.currentPage} / {previewModal.totalPages}
+                </span>
+              </div>
+            )}
           </div>
         </div>
       )}
