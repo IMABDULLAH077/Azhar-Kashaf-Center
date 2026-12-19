@@ -68,13 +68,13 @@ A free-tier, privacy-focused QR code generator built with **React + Vite + Tailw
    ```bash
    npx wrangler deploy
    ```
-   The Worker URL is `https://azhar-kashaf-center.captain-kashaf-worker.workers.dev`.
+   The Worker URL is `https://azhar-kashaf-center.azr-kc.workers.dev`.
 
 ### 2. GitHub Pages Frontend (`frontend/`)
 1. Push this project to a **public** GitHub repository named `Azhar-Kashaf-Center`.
 2. In GitHub: **Settings &rarr; Pages &rarr; Source**, select **GitHub Actions**.
 3. In GitHub: **Settings &rarr; Secrets and variables &rarr; Actions &rarr; Variables**, add:
-   - `VITE_API_URL` = `https://azhar-kashaf-center.captain-kashaf-worker.workers.dev`
+   - `VITE_API_URL` = `https://azhar-kashaf-center.azr-kc.workers.dev`
    - `VITE_TURNSTILE_SITE_KEY` = your Cloudflare Turnstile Site Key (when ready to enable Turnstile)
 4. Trigger or push to `main` — `.github/workflows/deploy-pages.yml` builds and publishes `frontend/dist` automatically.
 5. Open `https://imabdullah077.github.io/Azhar-Kashaf-Center/#/admin` once to set your owner password (at least 8 characters). Sign-up permanently locks afterward.

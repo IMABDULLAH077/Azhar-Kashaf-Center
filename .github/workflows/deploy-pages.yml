@@ -47,7 +47,7 @@ jobs:
       - name: Build frontend
         env:
           VITE_BASE_PATH: /Azhar-Kashaf-Center/
-          VITE_API_URL: ${{ vars.VITE_API_URL || secrets.VITE_API_URL || 'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev' }}
+          VITE_API_URL: ${{ vars.VITE_API_URL || secrets.VITE_API_URL || 'https://azhar-kashaf-center.azr-kc.workers.dev' }}
           VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY || secrets.VITE_TURNSTILE_SITE_KEY }}
         run: npm --workspace=frontend run build
 

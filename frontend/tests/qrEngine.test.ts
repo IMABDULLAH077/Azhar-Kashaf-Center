@@ -54,10 +54,10 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
   });
 
   it('produces whole-pixel scale buffers that decode cleanly with jsQR and enforce >= 1000px & >= 10px/module exports', () => {
-    const shortUrl = 'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/AbC123xYz';
+    const shortUrl = 'https://azhar-kashaf-center.azr-kc.workers.dev/f/AbC123xYz';
     const matrix = buildMatrixGrid(shortUrl, 'M');
     const n = matrix.length;
-    expect(n).toBe(33); // Version 4 uppercase alphanumeric
+    expect(n).toBe(29); // Version 3 uppercase alphanumeric
 
     for (const targetPx of [200, 500, 1000, 1500]) {
       const expected = computeWholePixelScale(targetPx, n, 4);
@@ -78,7 +78,7 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
 
       const decoded = jsQR(buf.data, buf.width, buf.height, { inversionAttempts: 'dontInvert' });
       expect(decoded).not.toBeNull();
-      expect(decoded?.data).toBe('HTTPS://AZHAR-KASHAF-CENTER.CAPTAIN-KASHAF-WORKER.WORKERS.DEV/F/ABC123XYZ');
+      expect(decoded?.data).toBe('HTTPS://AZHAR-KASHAF-CENTER.AZR-KC.WORKERS.DEV/F/ABC123XYZ');
     }
 
     // Export guarantees >= 1000 px and >= 10 px/module even if UI preset is 300px
@@ -103,8 +103,8 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
   });
 
   it('generates zero-margin transparent QR buffer that decodes cleanly with jsQR on a light background', () => {
-    const shortUrl = 'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/AbC123xYz';
-    const expectedPayload = 'HTTPS://AZHAR-KASHAF-CENTER.CAPTAIN-KASHAF-WORKER.WORKERS.DEV/F/ABC123XYZ';
+    const shortUrl = 'https://azhar-kashaf-center.azr-kc.workers.dev/f/AbC123xYz';
+    const expectedPayload = 'HTTPS://AZHAR-KASHAF-CENTER.AZR-KC.WORKERS.DEV/F/ABC123XYZ';
     const matrix = buildMatrixGrid(shortUrl, 'M');
 
     const transBuf = buildQrPixelBuffer({
@@ -204,7 +204,7 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
     try {
       // Valid run keeps requested ECL M (never escalated to H) and enforces >= 1000 px / >= 10 px/module
       const ok = generateVerifiedQr({
-        shortUrl: 'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/K8M2P9Q4X1Z',
+        shortUrl: 'https://azhar-kashaf-center.azr-kc.workers.dev/f/K8M2P9Q4X1Z',
         sizePx: 300,
         errorCorrection: 'M',
         fgColor: '#0A1832',
@@ -214,18 +214,18 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
       expect(ok.requestedEcl).toBe('M');
       expect(ok.effectiveEcl).toBe('M');
       expect(ok.autoAdjusted).toBe(false);
-      expect(ok.version).toBe(4);
-      expect(ok.moduleCount).toBe(33);
+      expect(ok.version).toBe(3);
+      expect(ok.moduleCount).toBe(29);
       expect(ok.exportPngSizePx).toBeGreaterThanOrEqual(1000);
       expect(ok.modulePx).toBeGreaterThanOrEqual(10);
-      expect(ok.payload).toBe('HTTPS://AZHAR-KASHAF-CENTER.CAPTAIN-KASHAF-WORKER.WORKERS.DEV/F/K8M2P9Q4X1Z');
+      expect(ok.payload).toBe('HTTPS://AZHAR-KASHAF-CENTER.AZR-KC.WORKERS.DEV/F/K8M2P9Q4X1Z');
 
       // Low contrast (< 4:1, e.g. #505050 on #B4B4B4 = 3.89:1) warns cleanly without throwing when scannable
       const lowContrastCheck = evaluateQrContrast('#505050', '#B4B4B4');
       expect(lowContrastCheck.isWarning).toBe(true);
       expect(lowContrastCheck.isBlocked).toBe(false);
       const lowContrast = generateVerifiedQr({
-        shortUrl: 'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/K8M2P9Q4X1Z',
+        shortUrl: 'https://azhar-kashaf-center.azr-kc.workers.dev/f/K8M2P9Q4X1Z',
         sizePx: 1000,
         errorCorrection: 'M',
         fgColor: '#505050',
@@ -238,7 +238,7 @@ describe('QR Contrast, Validation & Transparent PNG Decoding', () => {
       corruptPixels = true;
       expect(() =>
         generateVerifiedQr({
-          shortUrl: 'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/K8M2P9Q4X1Z',
+          shortUrl: 'https://azhar-kashaf-center.azr-kc.workers.dev/f/K8M2P9Q4X1Z',
           sizePx: 1000,
           errorCorrection: 'M',
           fgColor: '#0A1832',

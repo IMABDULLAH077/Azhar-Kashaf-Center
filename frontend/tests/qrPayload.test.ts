@@ -19,9 +19,9 @@ function measureRawQrBits(qr: ReturnType<typeof QRCode.create>): number {
 describe('QR Payload Builder & Encoding Strategy (Phase 2)', () => {
   it('encodes own short links (/f/ and /p/) in uppercase alphanumeric mode cleanly inside Version 4 (33x33) at ECL M', () => {
     for (const url of [
-      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/K8M2P9Q4X1Z',
-      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/fN8Bf8EdV',
-      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/p/AbC123xYz90',
+      'https://azhar-kashaf-center.azr-kc.workers.dev/f/K8M2P9Q4X1Z',
+      'https://azhar-kashaf-center.azr-kc.workers.dev/f/fN8Bf8EdV',
+      'https://azhar-kashaf-center.azr-kc.workers.dev/p/AbC123xYz90',
     ]) {
       const built = buildQrPayload(url, { errorCorrection: 'M' });
       expect(built.strategy).toBe('own_short_link_alphanumeric');
@@ -29,8 +29,8 @@ describe('QR Payload Builder & Encoding Strategy (Phase 2)', () => {
       expect(built.mode).toBe('Alphanumeric');
       expect(QR_ALPHANUMERIC_RE.test(built.payload)).toBe(true);
       expect(built.payload).toBe(url.toUpperCase());
-      expect(built.version).toBe(4);
-      expect(built.moduleCount).toBe(33);
+      expect(built.version).toBe(3);
+      expect(built.moduleCount).toBe(29);
       expect(built.segments).toHaveLength(1);
       expect(built.segments[0].mode).toBe('Alphanumeric');
 
@@ -87,7 +87,7 @@ describe('QR Payload Builder & Encoding Strategy (Phase 2)', () => {
 
   it('throws on invalid non-alphanumeric underscore inside an own short link id', () => {
     expect(() =>
-      buildQrPayload('https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/BAD_ID_99', {
+      buildQrPayload('https://azhar-kashaf-center.azr-kc.workers.dev/f/BAD_ID_99', {
         errorCorrection: 'M',
       })
     ).toThrow(/non-alphanumeric/i);
@@ -95,10 +95,10 @@ describe('QR Payload Builder & Encoding Strategy (Phase 2)', () => {
 
   it('Task 3 Measurement (Test A baseline vs Test B uppercase alphanumeric): logs comparison table and verifies reduced/equal version and bits', () => {
     const samples = [
-      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/fN8Bf8EdV',
-      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/KbZBxfK3z',
-      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/p9QvX2mK8',
-      'https://azhar-kashaf-center.captain-kashaf-worker.workers.dev/f/K8M2P9Q4X1Z',
+      'https://azhar-kashaf-center.azr-kc.workers.dev/f/fN8Bf8EdV',
+      'https://azhar-kashaf-center.azr-kc.workers.dev/f/KbZBxfK3z',
+      'https://azhar-kashaf-center.azr-kc.workers.dev/f/p9QvX2mK8',
+      'https://azhar-kashaf-center.azr-kc.workers.dev/f/K8M2P9Q4X1Z',
     ];
 
     const rows: Array<{
@@ -146,12 +146,12 @@ describe('QR Payload Builder & Encoding Strategy (Phase 2)', () => {
     }
 
     console.info('\n[Task 3 Before vs After Table]', JSON.stringify(rows, null, 2));
-    // First 3 legacy-style mixed links and 11-char ID all fit cleanly in Version 4 (33x33) vs baseline Version 5 (37x37)
+    // First 3 legacy-style mixed links and 11-char ID all fit cleanly in Version 3 (29x29) vs baseline Version 4 (33x33)
     for (const r of rows) {
-      expect(r.beforeVersion).toBe(5);
-      expect(r.beforeModules).toBe(37);
-      expect(r.afterVersion).toBe(4);
-      expect(r.afterModules).toBe(33);
+      expect(r.beforeVersion).toBe(4);
+      expect(r.beforeModules).toBe(33);
+      expect(r.afterVersion).toBe(3);
+      expect(r.afterModules).toBe(29);
     }
   });
 });

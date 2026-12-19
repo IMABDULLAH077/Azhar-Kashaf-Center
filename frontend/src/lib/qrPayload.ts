@@ -8,7 +8,7 @@ export type QrErrorCorrection = 'L' | 'M' | 'Q' | 'H';
  */
 export const QR_ALPHANUMERIC_RE = /^[A-Z0-9 $%*+\-./:]+$/;
 
-const DEFAULT_OWN_HOSTS = ['azhar-kashaf-center.captain-kashaf-worker.workers.dev'];
+const DEFAULT_OWN_HOSTS = ['azhar-kashaf-center.azr-kc.workers.dev'];
 const OWN_SHORT_PATH_RE = /^\/[fp]\/[A-Za-z0-9_-]{4,24}$/i;
 const UTF8_ENCODER = new TextEncoder();
 
