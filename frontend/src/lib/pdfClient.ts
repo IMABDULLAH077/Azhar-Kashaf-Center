@@ -20,6 +20,7 @@ export interface PreparedPdfPage {
 }
 
 const pdfPageThumbCache = new Map<string, string>();
+const pdfPageCountCache = new Map<string, number>();
 let pdfRenderCountForMetrics = 0;
 
 export function getPdfPageRenderCount(): number {
@@ -37,6 +38,65 @@ export function clearPdfRenderCache(): void {
     }
   }
   pdfPageThumbCache.clear();
+  pdfPageCountCache.clear();
+}
+
+/**
+ * Renders only the requested 1-based page of an already-loaded PDF file to a cached blob URL.
+ * Never re-uploads or re-renders pages that are already cached.
+ */
+export async function renderPdfPagePreviewUrl(params: {
+  file: File;
+  pdfSha256: string;
+  pageNumber: number;
+  maxDim?: number;
+}): Promise<{ url: string | null; pageCount: number; pageNumber: number }> {
+  const { file, pdfSha256, maxDim = 1200 } = params;
+  const requestedPage = Math.max(1, Math.floor(params.pageNumber || 1));
+
+  const cachedCount = pdfPageCountCache.get(pdfSha256);
+  const clampedCachedPage = cachedCount ? Math.min(cachedCount, requestedPage) : requestedPage;
+  const cachedUrl = pdfPageThumbCache.get(buildPdfPageCacheKey(pdfSha256, clampedCachedPage));
+  if (cachedCount && cachedUrl) {
+    return { url: cachedUrl, pageCount: cachedCount, pageNumber: clampedCachedPage };
+  }
+
+  const rawBytes = new Uint8Array(await file.arrayBuffer());
+  let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+  try {
+    loadingTask = pdfjsLib.getDocument({ data: rawBytes.slice() });
+    const pdfProxy = await loadingTask.promise;
+    const pageCount = Math.max(1, pdfProxy.numPages || 1);
+    pdfPageCountCache.set(pdfSha256, pageCount);
+
+    const targetPage = Math.min(pageCount, requestedPage);
+    const key = buildPdfPageCacheKey(pdfSha256, targetPage);
+    const existing = pdfPageThumbCache.get(key);
+    if (existing) {
+      return { url: existing, pageCount, pageNumber: targetPage };
+    }
+
+    const blob = await renderPdfPageOnceToBlob(pdfProxy, targetPage, maxDim, 0.9);
+    if (!blob) {
+      return { url: null, pageCount, pageNumber: targetPage };
+    }
+    const url = URL.createObjectURL(blob);
+    pdfPageThumbCache.set(key, url);
+    return { url, pageCount, pageNumber: targetPage };
+  } catch {
+    try {
+      const doc = await PDFDocument.load(rawBytes, { ignoreEncryption: true });
+      const pageCount = Math.max(1, doc.getPageCount());
+      pdfPageCountCache.set(pdfSha256, pageCount);
+      return { url: null, pageCount, pageNumber: Math.min(pageCount, requestedPage) };
+    } catch {
+      return { url: null, pageCount: 1, pageNumber: 1 };
+    }
+  } finally {
+    if (loadingTask) {
+      await loadingTask.destroy().catch(() => {});
+    }
+  }
 }
 
 export function buildPdfPageCacheKey(pdfSha256: string, pageNumber: number): string {
@@ -159,11 +219,13 @@ export async function preparePdfExtractionPages(params: {
     loadingTask = pdfjsLib.getDocument({ data: rawBytes.slice() });
     pdfProxy = await loadingTask.promise;
     pageCount = Math.max(1, pdfProxy.numPages || 1);
+    pdfPageCountCache.set(pdfSha256, pageCount);
   } catch {
     // Fallback page count detection via pdf-lib if pdfjs worker cannot load (e.g. headless Node test)
     try {
       const doc = await PDFDocument.load(rawBytes, { ignoreEncryption: true });
       pageCount = Math.max(1, doc.getPageCount());
+      pdfPageCountCache.set(pdfSha256, pageCount);
     } catch {
       pageCount = 1;
     }
