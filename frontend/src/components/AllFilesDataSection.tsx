@@ -32,6 +32,7 @@ import {
   applyManualEditNormalization,
   buildExtractCsvContent,
   buildExtractDedupSummary,
+  compareExtractRows,
   deduplicateRowsById,
   DEFAULT_GEMINI_MODELS,
   formatCellCopyValue,
@@ -92,6 +93,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 
 interface PreparedJob {
   jobId: string;
+  fileSeq: number;
   displayOrder: number;
   parentFileId: string;
   parentFileName: string;
@@ -341,6 +343,7 @@ export function AllFilesDataSection() {
   const localFilesByJobIdRef = useRef<Map<string, File>>(new Map());
   const cleanedRemovedRowIdsRef = useRef<Set<string>>(new Set());
   const sessionCacheRef = useRef<SessionExtractionCache>(new Map());
+  const nextFileSeqRef = useRef<number>(0);
   const nextDisplayOrderRef = useRef<number>(1);
   const activeRunCountRef = useRef<number>(0);
   const batchTicketRef = useRef<string>('');
@@ -350,7 +353,7 @@ export function AllFilesDataSection() {
 
   const activeConcurrency = useMemo(() => {
     const serverEff = config.effectiveConcurrency || DEFAULT_EXTRACTION_CONCURRENCY;
-    return resolveExtractionConcurrency(Math.max(DEFAULT_EXTRACTION_CONCURRENCY, serverEff));
+    return resolveExtractionConcurrency(serverEff);
   }, [config.effectiveConcurrency]);
 
   const modelsList: readonly GeminiModelOption[] = useMemo(
@@ -835,6 +838,7 @@ export function AllFilesDataSection() {
             }
 
             for (const entry of unpacked.entries) {
+              const entrySeq = nextFileSeqRef.current++;
               if (entry.kind === 'pdf') {
                 const pdfSha256 = await computeFileSha256Hex(entry.file);
                 const pages = await preparePdfExtractionPages({ file: entry.file, pdfSha256 });
@@ -845,6 +849,7 @@ export function AllFilesDataSection() {
                   if (pg.thumbnailUrl) createdObjectUrlsRef.current.add(pg.thumbnailUrl);
                   jobs.push({
                     jobId,
+                    fileSeq: entrySeq,
                     displayOrder: nextDisplayOrderRef.current++,
                     parentFileId,
                     parentFileName: topFile.name,
@@ -867,6 +872,7 @@ export function AllFilesDataSection() {
                 }
                 jobs.push({
                   jobId: `job-${crypto.randomUUID()}`,
+                  fileSeq: entrySeq,
                   displayOrder: nextDisplayOrderRef.current++,
                   parentFileId,
                   parentFileName: topFile.name,
@@ -882,6 +888,7 @@ export function AllFilesDataSection() {
                 const contentSha256 = await computeFileSha256Hex(entry.file);
                 jobs.push({
                   jobId: `job-${crypto.randomUUID()}`,
+                  fileSeq: entrySeq,
                   displayOrder: nextDisplayOrderRef.current++,
                   parentFileId,
                   parentFileName: topFile.name,
@@ -904,6 +911,7 @@ export function AllFilesDataSection() {
         }
 
         if (ext === 'pdf') {
+          const fileSeq = nextFileSeqRef.current++;
           const pdfSha256 = await computeFileSha256Hex(topFile);
           const pages = await preparePdfExtractionPages({ file: topFile, pdfSha256 });
           for (const pg of pages) {
@@ -913,6 +921,7 @@ export function AllFilesDataSection() {
             if (pg.thumbnailUrl) createdObjectUrlsRef.current.add(pg.thumbnailUrl);
             jobs.push({
               jobId,
+              fileSeq,
               displayOrder: nextDisplayOrderRef.current++,
               parentFileId,
               parentFileName: topFile.name,
@@ -935,6 +944,7 @@ export function AllFilesDataSection() {
           ext === 'heic' ||
           ext === 'heif'
         ) {
+          const fileSeq = nextFileSeqRef.current++;
           const optimized = await optimizeImageForExtraction(topFile);
           const contentSha256 = await computeFileSha256Hex(optimized);
           let thumb: string | null = null;
@@ -944,6 +954,7 @@ export function AllFilesDataSection() {
           }
           jobs.push({
             jobId: `job-${crypto.randomUUID()}`,
+            fileSeq,
             displayOrder: nextDisplayOrderRef.current++,
             parentFileId,
             parentFileName: topFile.name,
@@ -958,9 +969,11 @@ export function AllFilesDataSection() {
         }
 
         // DOCX / DOC / XLSX / CSV / TXT
+        const fileSeq = nextFileSeqRef.current++;
         const contentSha256 = await computeFileSha256Hex(topFile);
         jobs.push({
           jobId: `job-${crypto.randomUUID()}`,
+          fileSeq,
           displayOrder: nextDisplayOrderRef.current++,
           parentFileId,
           parentFileName: topFile.name,
@@ -1037,10 +1050,11 @@ export function AllFilesDataSection() {
       localFilesByJobIdRef.current.set(j.jobId, j.file);
     }
 
-    // Create all rows immediately in Queued status, keyed by stable jobId and ordered by displayOrder
+    // Create all rows immediately in Queued status, keyed by stable jobId and ordered by (fileSeq, pageNumber, rowIndex)
     const queuedRows: ExtractTableRow[] = prepared.jobs.map((job) => ({
       rowId: job.jobId,
       jobId: job.jobId,
+      fileSeq: job.fileSeq,
       displayOrder: job.displayOrder,
       parentFileId: job.parentFileId,
       parentFileName: job.parentFileName,
@@ -1054,6 +1068,7 @@ export function AllFilesDataSection() {
       kind: job.kind,
       sourceArchive: job.sourceArchive,
       pageNumber: job.pageNumber,
+      rowIndex: 0,
       thumbnailUrl: job.thumbnailUrl,
       status: 'queued',
       uploadProgress: 0,
@@ -1073,7 +1088,7 @@ export function AllFilesDataSection() {
     setTableState((prev) =>
       applyRowsUpdateWithDedup(
         prev,
-        [...prev.rows, ...queuedRows].sort((a, b) => a.displayOrder - b.displayOrder),
+        [...prev.rows, ...queuedRows].sort(compareExtractRows),
         queuedRows.length
       )
     );
@@ -1130,6 +1145,7 @@ export function AllFilesDataSection() {
       }
       const syntheticJob: PreparedJob = {
         jobId: row.jobId,
+        fileSeq: row.fileSeq ?? row.displayOrder,
         displayOrder: row.displayOrder,
         parentFileId: row.parentFileId,
         parentFileName: row.parentFileName,
@@ -1245,6 +1261,8 @@ export function AllFilesDataSection() {
     localFilesByJobIdRef.current.clear();
     cleanedRemovedRowIdsRef.current.clear();
     sessionCacheRef.current.clear();
+    nextFileSeqRef.current = 0;
+    nextDisplayOrderRef.current = 1;
     clearPdfRenderCache();
     setSelectedMergeIds(new Set());
     setIntegrityWarning(null);
@@ -2107,6 +2125,19 @@ export function AllFilesDataSection() {
                                 </span>
                               </div>
                             )}
+
+                            {row.status === 'done' &&
+                              (row.checkIdWarning || row.warnings?.includes('check ID')) && (
+                                <div>
+                                  <span
+                                    className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 dark:border dark:border-amber-500/30"
+                                    title="10-digit ID failed Luhn checksum — verify digits"
+                                  >
+                                    <AlertTriangle className="w-2.5 h-2.5" />
+                                    check ID
+                                  </span>
+                                </div>
+                              )}
 
                             {row.status === 'done' && row.unclearFields?.includes('id_number') && (
                               <div>

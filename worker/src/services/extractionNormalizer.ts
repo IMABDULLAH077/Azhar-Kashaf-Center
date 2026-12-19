@@ -21,6 +21,7 @@ export type ExtractedIdType = 'passport' | 'iqama' | 'national_id' | 'visa';
 
 export interface RawGeminiExtractedDoc {
   page_number?: number | null;
+  row_index?: number | null;
   is_arabic_document?: boolean | null;
   name?: string | null;
   given_name?: string | null;
@@ -50,6 +51,7 @@ export interface RawGeminiExtractedDoc {
 
 export interface NormalizedExtractedDoc {
   pageNumber: number | null;
+  rowIndex?: number | null;
   isArabicDocument?: boolean;
   name: string;
   originalScriptName?: string;
@@ -65,8 +67,33 @@ export interface NormalizedExtractedDoc {
   needsReview?: boolean;
   unclearFields?: string[];
   unknownNationality?: boolean;
+  checkIdWarning?: boolean;
   warnings?: string[];
   confidence: number | null;
+}
+
+/**
+ * Standard Luhn mod-10 checksum for 10-digit Saudi National IDs (1...) and Iqamas (2...).
+ */
+export function isValidSaudiIdLuhn(idNumber: string): boolean {
+  let sum = 0;
+  let shouldDouble = false;
+  for (let i = idNumber.length - 1; i >= 0; i--) {
+    let digit = idNumber.charCodeAt(i) - 48;
+    if (shouldDouble) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+    shouldDouble = !shouldDouble;
+  }
+  return sum % 10 === 0;
+}
+
+export function checkSaudiIdLuhnWarning(idNumber: string): string | null {
+  const trimmed = idNumber.trim();
+  if (!/^[12]\d{9}$/.test(trimmed)) return null;
+  return isValidSaudiIdLuhn(trimmed) ? null : 'check ID';
 }
 
 const PLACEHOLDER_VALUES = new Set([
@@ -261,6 +288,7 @@ export function resolveGivenFirstNameOrderWithMeta(params: {
   surname?: string | null;
   mrzLine1?: string | null;
   nameSource?: string | null;
+  confidence?: number | null;
 }): { name: string; nameOrderUnverified: boolean } {
   const cleanName = stripLatinDiacritics(normalizeExtractedName(params.rawName));
   const cleanGiven = stripLatinDiacritics(normalizeExtractedName(params.givenName));
@@ -321,6 +349,9 @@ export function resolveGivenFirstNameOrderWithMeta(params: {
     return { name: latinGiven || latinSurname || '', nameOrderUnverified: false };
   }
 
+  const lowConfidence =
+    typeof params.confidence === 'number' && Number.isFinite(params.confidence) && params.confidence < 0.7;
+
   // 3. Handle explicit "SURNAME, GIVEN NAME" comma format (excluding generational suffixes like ", Jr.")
   const commaParts = cleanName.split(',').map((p) => p.trim()).filter(Boolean);
   if (commaParts.length === 2) {
@@ -328,14 +359,15 @@ export function resolveGivenFirstNameOrderWithMeta(params: {
     if (!GENERATIONAL_NAME_SUFFIXES.has(secondPart.toUpperCase())) {
       return {
         name: `${secondPart} ${firstPart}`.replace(/\s+/g, ' ').trim(),
-        nameOrderUnverified: false,
+        nameOrderUnverified: true,
       };
     }
   }
 
-  // 4. Single unlabelled full-name string with no MRZ: keep as printed, don't guess-split
+  // 4. Single full-name string with no MRZ: keep as printed, don't guess-split.
+  // Only flag unverified when explicitly inferred without a clear name label/column or when confidence is low.
   const sourceLower = (params.nameSource ?? '').trim().toLowerCase();
-  const isUnverified = sourceLower === 'inferred' || sourceLower === '';
+  const isUnverified = sourceLower === 'inferred' || lowConfidence;
   return { name: cleanName, nameOrderUnverified: isUnverified };
 }
 
@@ -694,6 +726,10 @@ export function normalizeExtractedDocument(raw: RawGeminiExtractedDoc): Normaliz
     typeof raw.page_number === 'number' && Number.isInteger(raw.page_number) && raw.page_number > 0
       ? raw.page_number
       : null;
+  const rowIndex =
+    typeof raw.row_index === 'number' && Number.isInteger(raw.row_index) && raw.row_index >= 0
+      ? raw.row_index
+      : null;
 
   const isArabicDocument =
     Boolean(raw.is_arabic_document) ||
@@ -740,6 +776,7 @@ export function normalizeExtractedDocument(raw: RawGeminiExtractedDoc): Normaliz
           surname: raw.surname,
           mrzLine1: raw.mrz_line1,
           nameSource: raw.name_source,
+          confidence,
         });
     const englishPrintedName = nameMeta.name;
     const origNonLatinName = cleanOrigName || (primaryIsNonLatin ? cleanPrimaryName : '');
@@ -803,6 +840,12 @@ export function normalizeExtractedDocument(raw: RawGeminiExtractedDoc): Normaliz
   if (!idNumber && !modelUnclearSet.has('id_number')) {
     modelUnclearSet.add('id_number');
     warnings.push('ID number missing or unreadable — please review.');
+  }
+
+  const luhnWarning = idNumber ? checkSaudiIdLuhnWarning(idNumber) : null;
+  const checkIdWarning = Boolean(luhnWarning);
+  if (luhnWarning) {
+    warnings.push(luhnWarning);
   }
 
   // 3. Nationality resolution: English country name only for Arabic documents, or original Arabic + flag if not in table
@@ -883,6 +926,7 @@ export function normalizeExtractedDocument(raw: RawGeminiExtractedDoc): Normaliz
 
   return {
     pageNumber,
+    ...(rowIndex !== null ? { rowIndex } : {}),
     ...(isArabicDocument ? { isArabicDocument: true } : {}),
     name: resolvedName,
     ...(extraScriptName ? { originalScriptName: extraScriptName } : {}),
@@ -897,6 +941,7 @@ export function normalizeExtractedDocument(raw: RawGeminiExtractedDoc): Normaliz
     ...(needsReview ? { needsReview: true } : {}),
     ...(unclearFields.length > 0 ? { unclearFields } : {}),
     ...(unknownNationality ? { unknownNationality: true } : {}),
+    ...(checkIdWarning ? { checkIdWarning: true } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
     confidence,
   };

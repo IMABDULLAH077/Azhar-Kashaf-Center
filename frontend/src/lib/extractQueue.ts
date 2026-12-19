@@ -1,10 +1,10 @@
 import type { ExtractedDocumentRecord, GeminiModelOption, PublicKeyQuotaSnapshot, RunExtractResponse } from './api';
-import { normalizeIdKeyForGrouping, type ExtractTableRow } from './extractHelpers';
+import { compareExtractRows, normalizeIdKeyForGrouping, type ExtractTableRow } from './extractHelpers';
 
-export const DEFAULT_EXTRACTION_CONCURRENCY = 8;
-export const MAX_EXTRACTION_CONCURRENCY = 10;
-export const EXTRACTION_MAX_RETRIES = 2;
-export const EXTRACT_PROMPT_VERSION = 'v6-given-name-first';
+export const DEFAULT_EXTRACTION_CONCURRENCY = 4;
+export const MAX_EXTRACTION_CONCURRENCY = 4;
+export const EXTRACTION_MAX_RETRIES = 3;
+export const EXTRACT_PROMPT_VERSION = 'v7-table-order-speed';
 
 export function resolveExtractionConcurrency(requested?: number): number {
   const base =
@@ -240,7 +240,7 @@ export async function runSingleJobWithRetry(params: {
     availableModels,
     initialExcludeModels = [],
     maxRetries = EXTRACTION_MAX_RETRIES,
-    baseBackoffMs = 900,
+    baseBackoffMs = 1000,
     sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
     jitterRatio = () => Math.random(),
     executeAttempt,
@@ -271,10 +271,10 @@ export async function runSingleJobWithRetry(params: {
         throw err;
       }
 
-      // Exponential backoff + jitter (longer pause on 429 / 503)
-      const multiplier = info.isRateOrBusy ? 1.5 : 1;
-      const jitterMs = Math.round(jitterRatio() * 350);
-      const backoffMs = Math.round(baseBackoffMs * Math.pow(2, attempt) * multiplier) + jitterMs;
+      // Exponential backoff (1s, 2s, 4s, 8s) with 10% to 30% jitter
+      const jitterRatioClamped = Math.min(1, Math.max(0, jitterRatio()));
+      const jitterFactor = 0.1 + jitterRatioClamped * 0.2;
+      const backoffMs = Math.round(baseBackoffMs * Math.pow(2, attempt) * (1 + jitterFactor));
 
       // On 429 or 503 with Allow fallback enabled, switch ONLY this job to the next fallback model
       if (info.isRateOrBusy && allowFallback) {
@@ -315,12 +315,20 @@ export function applyVerifiedExtractionResult(
   if (targetIdx === -1) return [...prevRows];
 
   const existing = prevRows[targetIdx];
+  const rawDocs = params.response.documents;
+
+  // Non-passenger PDF/text pages returning 0 records create NO blank row.
+  if (rawDocs.length === 0 && existing.kind !== 'image' && !params.replaceExistingRowOnly) {
+    return prevRows.filter((r) => r.jobId !== params.requestedJobId);
+  }
+
   const docs: ExtractedDocumentRecord[] =
-    params.response.documents.length > 0
-      ? params.response.documents
+    rawDocs.length > 0
+      ? rawDocs
       : [
           {
             pageNumber: existing.pageNumber,
+            rowIndex: 0,
             name: '',
             idNumber: '',
             idType: null,
@@ -330,6 +338,18 @@ export function applyVerifiedExtractionResult(
         ];
 
   const nextTried = Array.from(new Set([...existing.triedModels, params.response.modelUsed]));
+
+  const resolvePageNum = (doc: ExtractedDocumentRecord): number | null => {
+    if (existing.kind === 'pdf' && existing.pageNumber != null && doc.pageNumber != null) {
+      return existing.pageNumber - 1 + doc.pageNumber;
+    }
+    return doc.pageNumber ?? existing.pageNumber;
+  };
+
+  const resolveRowIdx = (doc: ExtractedDocumentRecord, fallbackIdx: number): number =>
+    typeof doc.rowIndex === 'number' && Number.isFinite(doc.rowIndex) && doc.rowIndex >= 0
+      ? doc.rowIndex
+      : fallbackIdx;
 
   if (params.replaceExistingRowOnly || docs.length === 1) {
     const doc = docs[0];
@@ -351,9 +371,11 @@ export function applyVerifiedExtractionResult(
       needsReview: Boolean(doc.needsReview),
       unclearFields: doc.unclearFields,
       unknownNationality: Boolean(doc.unknownNationality),
+      checkIdWarning: Boolean(doc.checkIdWarning),
       warnings: doc.warnings,
       confidence: doc.confidence,
-      pageNumber: doc.pageNumber ?? existing.pageNumber,
+      pageNumber: resolvePageNum(doc),
+      rowIndex: resolveRowIdx(doc, 0),
       modelUsed: params.response.modelUsed,
       triedModels: nextTried,
       errorMessage: null,
@@ -363,14 +385,14 @@ export function applyVerifiedExtractionResult(
     };
     const next = [...prevRows];
     next[targetIdx] = updated;
-    return next;
+    return next.sort(compareExtractRows);
   }
 
-  // Multi-row spreadsheet/table from a single text job: expand strictly within that job's slot
+  // Multi-row table/PDF batch from a single job: expand strictly within that job's slot using (fileSeq, pageNumber, rowIndex)
   const expanded: ExtractTableRow[] = docs.map((doc, docIdx) => ({
     ...existing,
     rowId: docIdx === 0 ? existing.rowId : `${existing.jobId}#${docIdx}`,
-    displayOrder: existing.displayOrder + docIdx * 0.001,
+    displayOrder: existing.displayOrder,
     status: 'done',
     isArabicDocument: doc.isArabicDocument,
     name: doc.name ?? '',
@@ -387,9 +409,11 @@ export function applyVerifiedExtractionResult(
     needsReview: Boolean(doc.needsReview),
     unclearFields: doc.unclearFields,
     unknownNationality: Boolean(doc.unknownNationality),
+    checkIdWarning: Boolean(doc.checkIdWarning),
     warnings: doc.warnings,
     confidence: doc.confidence,
-    pageNumber: doc.pageNumber ?? existing.pageNumber,
+    pageNumber: resolvePageNum(doc),
+    rowIndex: resolveRowIdx(doc, docIdx),
     modelUsed: params.response.modelUsed,
     triedModels: nextTried,
     errorMessage: null,
@@ -399,7 +423,7 @@ export function applyVerifiedExtractionResult(
   }));
 
   const rest = prevRows.filter((r) => r.jobId !== params.requestedJobId);
-  return [...rest.slice(0, targetIdx), ...expanded, ...rest.slice(targetIdx)];
+  return [...rest.slice(0, targetIdx), ...expanded, ...rest.slice(targetIdx)].sort(compareExtractRows);
 }
 
 /**
@@ -438,7 +462,7 @@ export function mergeExtractRows(
   const toMerge = rows.filter((r) => selectedRowIds.has(r.rowId));
   if (toMerge.length < 2) return [...rows];
 
-  const sortedByOrder = [...toMerge].sort((a, b) => a.displayOrder - b.displayOrder);
+  const sortedByOrder = [...toMerge].sort(compareExtractRows);
   const primary = sortedByOrder[0];
 
   const pickFirstNonEmpty = (vals: Array<string | null | undefined>): string => {
