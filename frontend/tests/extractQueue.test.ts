@@ -56,17 +56,17 @@ function makeQueuedRow(index: number, fileName = `doc_${index}.jpg`): ExtractTab
 }
 
 describe('Extract Queue Reliability, Job ID Isolation, Retries, Caching & Stress Tests', () => {
-  it('enforces bounded concurrency (default 8, max 10) and independent settlement', async () => {
-    expect(DEFAULT_EXTRACTION_CONCURRENCY).toBe(8);
-    expect(MAX_EXTRACTION_CONCURRENCY).toBe(10);
-    expect(resolveExtractionConcurrency()).toBe(8);
-    expect(resolveExtractionConcurrency(25)).toBe(10);
+  it('enforces bounded concurrency (default 4, max 4) and independent settlement', async () => {
+    expect(DEFAULT_EXTRACTION_CONCURRENCY).toBe(4);
+    expect(MAX_EXTRACTION_CONCURRENCY).toBe(4);
+    expect(resolveExtractionConcurrency()).toBe(4);
+    expect(resolveExtractionConcurrency(25)).toBe(4);
 
     let active = 0;
     let maxObserved = 0;
     const jobs = Array.from({ length: 16 }, (_, i) => i);
 
-    const settled = await runWithConcurrencyPool(jobs, 8, async (id) => {
+    const settled = await runWithConcurrencyPool(jobs, 4, async (id) => {
       active += 1;
       maxObserved = Math.max(maxObserved, active);
       await new Promise((r) => setTimeout(r, 8 + ((id * 7) % 15)));
@@ -75,14 +75,14 @@ describe('Extract Queue Reliability, Job ID Isolation, Retries, Caching & Stress
       return id * 10;
     });
 
-    expect(maxObserved).toBeLessThanOrEqual(8);
+    expect(maxObserved).toBeLessThanOrEqual(4);
     expect(maxObserved).toBeGreaterThan(1);
     expect(settled).toHaveLength(16);
     expect(settled[5].status).toBe('rejected');
     expect(settled.filter((s) => s.status === 'fulfilled')).toHaveLength(15);
 
-    // Also verify createConcurrencyLimiter enforces strict cap <= 10
-    const limiter = createConcurrencyLimiter(8);
+    // Also verify createConcurrencyLimiter enforces strict cap <= 4
+    const limiter = createConcurrencyLimiter(4);
     let activeLim = 0;
     let maxLim = 0;
     await Promise.all(
@@ -95,7 +95,7 @@ describe('Extract Queue Reliability, Job ID Isolation, Retries, Caching & Stress
         })
       )
     );
-    expect(maxLim).toBeLessThanOrEqual(8);
+    expect(maxLim).toBeLessThanOrEqual(4);
     expect(maxLim).toBeGreaterThan(1);
   });
 
@@ -296,7 +296,7 @@ describe('Extract Queue Reliability, Job ID Isolation, Retries, Caching & Stress
       'z_last.png',
     ]);
 
-    // 3-page PDF split cleanly into 3 single-page PDFs; 1-page PDF left untouched
+    // 3-page PDF stays untouched in 1 batch; 7-page PDF splits into batches of up to 5 pages (1-5, 6-7)
     const doc3 = await PDFDocument.create();
     doc3.addPage([400, 600]);
     doc3.addPage([400, 600]);
@@ -309,12 +309,30 @@ describe('Extract Queue Reliability, Job ID Isolation, Retries, Caching & Stress
       file: pdf3,
       pdfSha256: await computeBytesSha256Hex(bytes3),
     });
-    expect(pages3).toHaveLength(3);
-    expect(pages3.map((p) => p.pageNumber)).toEqual([1, 2, 3]);
-    for (const pg of pages3) {
-      const parsed = await PDFDocument.load(new Uint8Array(await pg.file.arrayBuffer()));
-      expect(parsed.getPageCount()).toBe(1);
-    }
+    expect(pages3).toHaveLength(1);
+    expect(pages3[0].pageNumber).toBe(1);
+    expect(pages3[0].pageEnd).toBe(3);
+    expect(pages3[0].file).toBe(pdf3);
+
+    const doc7 = await PDFDocument.create();
+    for (let i = 0; i < 7; i++) doc7.addPage([400, 600]);
+    const bytes7 = new Uint8Array(await doc7.save());
+    const pdf7 = new File([bytes7.slice().buffer as ArrayBuffer], 'manifest7.pdf', {
+      type: 'application/pdf',
+    });
+    const pages7 = await preparePdfExtractionPages({
+      file: pdf7,
+      pdfSha256: await computeBytesSha256Hex(bytes7),
+    });
+    expect(pages7).toHaveLength(2);
+    expect(pages7.map((p) => [p.pageNumber, p.pageEnd])).toEqual([
+      [1, 5],
+      [6, 7],
+    ]);
+    const parsedBatch1 = await PDFDocument.load(new Uint8Array(await pages7[0].file.arrayBuffer()));
+    const parsedBatch2 = await PDFDocument.load(new Uint8Array(await pages7[1].file.arrayBuffer()));
+    expect(parsedBatch1.getPageCount()).toBe(5);
+    expect(parsedBatch2.getPageCount()).toBe(2);
 
     const doc1 = await PDFDocument.create();
     doc1.addPage([400, 600]);

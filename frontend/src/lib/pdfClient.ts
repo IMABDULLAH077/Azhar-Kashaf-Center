@@ -8,9 +8,11 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 const IMAGE_OPTIMIZE_MIN_BYTES = 500 * 1024;
 const IMAGE_OPTIMIZE_MAX_DIM = 2000;
 const PDF_THUMBNAIL_MAX_DIM = 900;
+export const PDF_BATCH_MAX_PAGES = 5;
 
 export interface PreparedPdfPage {
   pageNumber: number;
+  pageEnd?: number;
   pageCount: number;
   file: File;
   kind: 'pdf' | 'image';
@@ -190,20 +192,21 @@ export async function preparePdfExtractionPages(params: {
   };
 
   try {
-    if (pageCount === 1) {
+    if (pageCount <= PDF_BATCH_MAX_PAGES) {
       const { url } = await renderCachedPageThumb(1);
       return [
         {
           pageNumber: 1,
-          pageCount: 1,
-          file, // Untouched original 1-page PDF — no recompression
+          pageEnd: pageCount,
+          pageCount,
+          file, // Untouched original PDF (<= 5 pages) — single request, no recompression
           kind: 'pdf',
           thumbnailUrl: url,
         },
       ];
     }
 
-    // Multi-page PDF: split losslessly with pdf-lib so every Gemini call sees exactly 1 page
+    // Multi-page PDF (> 5 pages): split into page-range batches of up to 5 pages per request
     const baseName = file.name.replace(/\.pdf$/i, '');
     let srcPdf: PDFDocument | null = null;
     try {
@@ -213,54 +216,67 @@ export async function preparePdfExtractionPages(params: {
     }
 
     const pages: PreparedPdfPage[] = [];
-    for (let pageNum = 1; pageNum <= pageCount; pageNum++) {
-      if (srcPdf && pageNum <= srcPdf.getPageCount()) {
+    for (let startPage = 1; startPage <= pageCount; startPage += PDF_BATCH_MAX_PAGES) {
+      const endPage = Math.min(pageCount, startPage + PDF_BATCH_MAX_PAGES - 1);
+      if (srcPdf && endPage <= srcPdf.getPageCount()) {
         try {
-          const single = await PDFDocument.create();
-          const [copied] = await single.copyPages(srcPdf, [pageNum - 1]);
-          single.addPage(copied);
-          const singleBytes = await single.save();
-          const singleFile = new File(
-            [singleBytes.slice().buffer as ArrayBuffer],
-            `${baseName} (p.${pageNum}).pdf`,
+          const batchDoc = await PDFDocument.create();
+          const indices: number[] = [];
+          for (let p = startPage; p <= endPage; p++) {
+            indices.push(p - 1);
+          }
+          const copiedPages = await batchDoc.copyPages(srcPdf, indices);
+          for (const cp of copiedPages) {
+            batchDoc.addPage(cp);
+          }
+          const batchBytes = await batchDoc.save();
+          const rangeLabel = startPage === endPage ? `p.${startPage}` : `p.${startPage}-${endPage}`;
+          const batchFile = new File(
+            [batchBytes.slice().buffer as ArrayBuffer],
+            `${baseName} (${rangeLabel}).pdf`,
             { type: 'application/pdf', lastModified: file.lastModified }
           );
-          const { url } = await renderCachedPageThumb(pageNum);
+          const { url } = await renderCachedPageThumb(startPage);
           pages.push({
-            pageNumber: pageNum,
+            pageNumber: startPage,
+            pageEnd: endPage,
             pageCount,
-            file: singleFile,
+            file: batchFile,
             kind: 'pdf',
             thumbnailUrl: url,
           });
           continue;
         } catch {
-          // Fall through to single-render JPEG fallback below for this page
+          // Fall through to single-render JPEG fallback below for this range
         }
       }
 
-      // Fallback only if pdf-lib could not split this page: render ONCE at 2000px and reuse
-      const { url, blob } = await renderCachedPageThumb(pageNum, IMAGE_OPTIMIZE_MAX_DIM, true);
-      if (blob) {
-        const imgFile = new File([blob], `${baseName}-p${pageNum}.jpg`, {
-          type: 'image/jpeg',
-          lastModified: file.lastModified,
-        });
-        pages.push({
-          pageNumber: pageNum,
-          pageCount,
-          file: imgFile,
-          kind: 'image',
-          thumbnailUrl: url,
-        });
-      } else {
-        pages.push({
-          pageNumber: pageNum,
-          pageCount,
-          file,
-          kind: 'pdf',
-          thumbnailUrl: url,
-        });
+      // Fallback only if pdf-lib could not split this range: render pages individually
+      for (let pageNum = startPage; pageNum <= endPage; pageNum++) {
+        const { url, blob } = await renderCachedPageThumb(pageNum, IMAGE_OPTIMIZE_MAX_DIM, true);
+        if (blob) {
+          const imgFile = new File([blob], `${baseName}-p${pageNum}.jpg`, {
+            type: 'image/jpeg',
+            lastModified: file.lastModified,
+          });
+          pages.push({
+            pageNumber: pageNum,
+            pageEnd: pageNum,
+            pageCount,
+            file: imgFile,
+            kind: 'image',
+            thumbnailUrl: url,
+          });
+        } else {
+          pages.push({
+            pageNumber: pageNum,
+            pageEnd: pageNum,
+            pageCount,
+            file,
+            kind: 'pdf',
+            thumbnailUrl: url,
+          });
+        }
       }
     }
 

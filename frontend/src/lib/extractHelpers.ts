@@ -15,6 +15,7 @@ export type ExtractRowStatus = 'queued' | 'uploading' | 'extracting' | 'done' | 
 export interface ExtractTableRow {
   rowId: string;
   jobId: string;
+  fileSeq?: number;
   displayOrder: number;
   parentFileId: string;
   parentFileName: string;
@@ -28,6 +29,7 @@ export interface ExtractTableRow {
   kind: 'image' | 'pdf' | 'text';
   sourceArchive?: string;
   pageNumber: number | null;
+  rowIndex?: number;
   thumbnailUrl: string | null;
   status: ExtractRowStatus;
   uploadProgress: number;
@@ -46,6 +48,7 @@ export interface ExtractTableRow {
   needsReview?: boolean;
   unclearFields?: string[];
   unknownNationality?: boolean;
+  checkIdWarning?: boolean;
   warnings?: string[];
   confidence: number | null;
   modelUsed: string | null;
@@ -54,6 +57,29 @@ export interface ExtractTableRow {
   startedAt: number | null;
   elapsedMs: number;
   manuallyEdited: boolean;
+}
+
+/**
+ * Deterministic ascending comparator: (fileSeq, pageNumber, rowIndex),
+ * falling back to displayOrder when fileSeq is not set.
+ */
+export function compareExtractRows(
+  a: Pick<ExtractTableRow, 'fileSeq' | 'pageNumber' | 'rowIndex' | 'displayOrder'>,
+  b: Pick<ExtractTableRow, 'fileSeq' | 'pageNumber' | 'rowIndex' | 'displayOrder'>
+): number {
+  const aSeq = typeof a.fileSeq === 'number' ? a.fileSeq : a.displayOrder;
+  const bSeq = typeof b.fileSeq === 'number' ? b.fileSeq : b.displayOrder;
+  if (aSeq !== bSeq) return aSeq - bSeq;
+
+  const aPage = typeof a.pageNumber === 'number' ? a.pageNumber : 1;
+  const bPage = typeof b.pageNumber === 'number' ? b.pageNumber : 1;
+  if (aPage !== bPage) return aPage - bPage;
+
+  const aRow = typeof a.rowIndex === 'number' ? a.rowIndex : 0;
+  const bRow = typeof b.rowIndex === 'number' ? b.rowIndex : 0;
+  if (aRow !== bRow) return aRow - bRow;
+
+  return a.displayOrder - b.displayOrder;
 }
 
 export const ID_TYPE_LABELS: Record<ExtractedIdType, string> = {
@@ -449,7 +475,7 @@ export function deduplicateRowsById(rows: ReadonlyArray<ExtractTableRow>): {
   keptRows: ExtractTableRow[];
   removedDuplicates: DuplicateIdRemoval[];
 } {
-  const ordered = [...rows].sort((a, b) => a.displayOrder - b.displayOrder);
+  const ordered = [...rows].sort(compareExtractRows);
   const seenIds = new Map<string, string>();
   const keptRows: ExtractTableRow[] = [];
   const removedDuplicates: DuplicateIdRemoval[] = [];

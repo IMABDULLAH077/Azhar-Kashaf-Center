@@ -1013,6 +1013,7 @@ export interface IngestExtractResponse {
 
 export interface ExtractedDocumentRecord {
   pageNumber: number | null;
+  rowIndex?: number | null;
   isArabicDocument?: boolean;
   name: string | null;
   originalScriptName?: string;
@@ -1028,6 +1029,7 @@ export interface ExtractedDocumentRecord {
   needsReview?: boolean;
   unclearFields?: string[];
   unknownNationality?: boolean;
+  checkIdWarning?: boolean;
   warnings?: string[];
   confidence: number | null;
 }
