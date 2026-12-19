@@ -1,10 +1,12 @@
 import React from 'react';
+import { PDFDocument } from 'pdf-lib';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ExtractNameCell, ExtractNationalityCell } from '../src/components/AllFilesDataSection';
 import {
   applyManualEditNormalization,
   buildExtractDedupSummary,
+  clampPreviewPage,
   deduplicateRowsById,
   findDuplicateIdNumbers,
   formatCellCopyValue,
@@ -14,10 +16,12 @@ import {
   formatRowCopyText,
   getQuotaTubeTone,
   loadExtractModelPrefs,
+  resolvePreviewImageSiblings,
   saveExtractModelPrefs,
   type ExtractTableRow,
 } from '../src/lib/extractHelpers';
 import { validateExtractFile } from '../src/lib/fileCheck';
+import { renderPdfPagePreviewUrl } from '../src/lib/pdfClient';
 
 describe('Phase 2-4 Frontend Extract Helpers & Validation', () => {
   it('validates supported file formats and size limits cleanly', () => {
@@ -416,5 +420,50 @@ describe('Phase 2-4 Frontend Extract Helpers & Validation', () => {
     );
     expect(html2).toContain('KHALID ABDELRAHMAN ALI');
     expect(html2).not.toContain('خالد عبد الرحمن العلي');
+  });
+
+  it('clamps preview pages, resolves multi-image ZIP/DOCX siblings, and detects multi-page PDF count', async () => {
+    expect(clampPreviewPage(0, 4)).toBe(1);
+    expect(clampPreviewPage(2, 4)).toBe(2);
+    expect(clampPreviewPage(9, 4)).toBe(4);
+
+    // Multi-image ZIP/DOCX siblings sharing parentFileId (deduped per fileId)
+    const zipRows = [
+      { rowId: 'r1', jobId: 'j1', fileId: 'f1', parentFileId: 'zip-1', thumbnailUrl: 'blob:img1' },
+      { rowId: 'r2', jobId: 'j2', fileId: 'f2', parentFileId: 'zip-1', thumbnailUrl: 'blob:img2' },
+      { rowId: 'r2#1', jobId: 'j2', fileId: 'f2', parentFileId: 'zip-1', thumbnailUrl: 'blob:img2' },
+      { rowId: 'r3', jobId: 'j3', fileId: 'f3', parentFileId: 'other', thumbnailUrl: 'blob:img3' },
+    ];
+    expect(resolvePreviewImageSiblings(zipRows, zipRows[1])).toEqual({
+      urls: ['blob:img1', 'blob:img2'],
+      initialIndex: 1,
+    });
+
+    // Multi-page PDF page count detection & page clamping in renderPdfPagePreviewUrl
+    const doc = await PDFDocument.create();
+    doc.addPage([400, 600]);
+    doc.addPage([400, 600]);
+    doc.addPage([400, 600]);
+    doc.addPage([400, 600]);
+    const pdfBytes = new Uint8Array(await doc.save());
+    const pdfFile = new File([pdfBytes.slice().buffer as ArrayBuffer], 'manifest.pdf', {
+      type: 'application/pdf',
+    });
+
+    const preview = await renderPdfPagePreviewUrl({
+      file: pdfFile,
+      pdfSha256: 'sha-manifest-4p',
+      pageNumber: 2,
+    });
+    expect(preview.pageCount).toBe(4);
+    expect(preview.pageNumber).toBe(2);
+
+    const clamped = await renderPdfPagePreviewUrl({
+      file: pdfFile,
+      pdfSha256: 'sha-manifest-4p',
+      pageNumber: 10,
+    });
+    expect(clamped.pageCount).toBe(4);
+    expect(clamped.pageNumber).toBe(4);
   });
 });
