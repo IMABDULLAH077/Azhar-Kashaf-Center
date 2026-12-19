@@ -16,8 +16,10 @@ import {
   formatRowCopyText,
   getQuotaTubeTone,
   loadExtractModelPrefs,
+  resolveInitialSourcePreview,
   resolvePreviewImageSiblings,
   saveExtractModelPrefs,
+  shouldHandlePreviewArrowKey,
   type ExtractTableRow,
 } from '../src/lib/extractHelpers';
 import { validateExtractFile } from '../src/lib/fileCheck';
@@ -465,5 +467,95 @@ describe('Phase 2-4 Frontend Extract Helpers & Validation', () => {
     });
     expect(clamped.pageCount).toBe(4);
     expect(clamped.pageNumber).toBe(4);
+  });
+
+  it('resolves edit modal initial source preview for PDF pages, ZIP/DOCX siblings, single images, missing sources, and arrow key guard', () => {
+    const pdfFile = new File([new Uint8Array(8)], 'manifest.pdf', { type: 'application/pdf' });
+    const pdfPreview = resolveInitialSourcePreview({
+      row: {
+        rowId: 'r-pdf-2',
+        jobId: 'j-pdf-2',
+        fileId: 'f-pdf-2',
+        parentFileId: 'p-pdf',
+        parentFileName: 'manifest.pdf',
+        fileName: 'manifest.pdf',
+        thumbnailUrl: 'blob:thumb-2',
+        kind: 'pdf',
+        pageNumber: 2,
+      },
+      allRows: [],
+      pdfSource: { file: pdfFile, sha256: 'sha-pdf' },
+    });
+    expect(pdfPreview.currentPage).toBe(2);
+    expect(pdfPreview.pageTag).toBe('p.2');
+    expect(pdfPreview.loadingPage).toBe(true);
+    expect(pdfPreview.pdfSource?.sha256).toBe('sha-pdf');
+
+    // ZIP/DOCX multi-image siblings: opens the sibling matching the edited row
+    const zipRows = [
+      { rowId: 'r1', jobId: 'j1', fileId: 'f1', parentFileId: 'zip-1', thumbnailUrl: 'blob:img1' },
+      { rowId: 'r2', jobId: 'j2', fileId: 'f2', parentFileId: 'zip-1', thumbnailUrl: 'blob:img2' },
+      { rowId: 'r3', jobId: 'j3', fileId: 'f3', parentFileId: 'zip-1', thumbnailUrl: 'blob:img3' },
+    ];
+    const zipPreview = resolveInitialSourcePreview({
+      row: {
+        ...zipRows[1],
+        parentFileName: 'bundle.zip',
+        fileName: 'page2.jpg',
+        kind: 'image',
+        pageNumber: null,
+      },
+      allRows: zipRows,
+    });
+    expect(zipPreview.currentPage).toBe(2);
+    expect(zipPreview.totalPages).toBe(3);
+    expect(zipPreview.url).toBe('blob:img2');
+
+    // Single-page image: totalPages === 1 (arrows hidden)
+    const singlePreview = resolveInitialSourcePreview({
+      row: {
+        rowId: 'r-single',
+        jobId: 'j-single',
+        fileId: 'f-single',
+        parentFileId: 'p-single',
+        parentFileName: 'id.jpg',
+        fileName: 'id.jpg',
+        thumbnailUrl: 'blob:single',
+        kind: 'image',
+        pageNumber: null,
+      },
+      allRows: [],
+    });
+    expect(singlePreview.totalPages).toBe(1);
+    expect(singlePreview.currentPage).toBe(1);
+    expect(singlePreview.url).toBe('blob:single');
+
+    // Missing source (e.g. after page refresh): url is null, totalPages is 1, not loading
+    const missingPreview = resolveInitialSourcePreview({
+      row: {
+        rowId: 'r-missing',
+        jobId: 'j-missing',
+        fileId: 'f-missing',
+        parentFileId: 'p-missing',
+        parentFileName: 'refreshed.pdf',
+        fileName: 'refreshed.pdf',
+        thumbnailUrl: null,
+        kind: 'pdf',
+        pageNumber: 3,
+      },
+      allRows: [],
+      pdfSource: undefined,
+    });
+    expect(missingPreview.url).toBeNull();
+    expect(missingPreview.totalPages).toBe(1);
+    expect(missingPreview.loadingPage).toBe(false);
+
+    // Arrow key guard: never steal arrow keys while cursor is inside text inputs
+    expect(shouldHandlePreviewArrowKey({ tagName: 'INPUT' })).toBe(false);
+    expect(shouldHandlePreviewArrowKey({ tagName: 'textarea' })).toBe(false);
+    expect(shouldHandlePreviewArrowKey({ tagName: 'SELECT' })).toBe(false);
+    expect(shouldHandlePreviewArrowKey({ tagName: 'DIV', isContentEditable: true })).toBe(false);
+    expect(shouldHandlePreviewArrowKey({ tagName: 'DIV' })).toBe(true);
+    expect(shouldHandlePreviewArrowKey(null)).toBe(true);
   });
 });
