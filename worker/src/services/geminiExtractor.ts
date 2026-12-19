@@ -49,12 +49,39 @@ export class GeminiExtractionError extends Error {
 
 // Structured output JSON schema — kept in API generationConfig only, never duplicated in prompt text.
 // Plain string types without enums or minLength/maxLength; validation runs in Worker/client.
+const EXTRACTION_DOC_ITEM_PROPERTY_ORDER = [
+  'page_number',
+  'row_index',
+  'is_arabic_document',
+  'name',
+  'given_name',
+  'surname',
+  'name_source',
+  'original_script_name',
+  'passport_number',
+  'iqama_number',
+  'national_id_number',
+  'visa_number',
+  'mrz_line1',
+  'mrz_line2',
+  'mrz_document_number',
+  'nationality',
+  'original_script_nationality',
+  'unclear_fields',
+  'confidence',
+] as const;
+
 const EXTRACTION_DOC_ITEM_SCHEMA = {
   type: 'object',
+  propertyOrdering: EXTRACTION_DOC_ITEM_PROPERTY_ORDER,
   properties: {
     page_number: {
       type: 'integer',
-      description: '1-based page number or table row index.',
+      description: '1-based page number where this record appears.',
+    },
+    row_index: {
+      type: 'integer',
+      description: '0-based or 1-based SR / top-to-bottom row position inside the table (0 for single-card documents).',
     },
     is_arabic_document: {
       type: 'boolean',
@@ -77,7 +104,7 @@ const EXTRACTION_DOC_ITEM_SCHEMA = {
     },
     name_source: {
       type: 'string',
-      description: 'Must be one of "labelled", "mrz", or "inferred". Use "labelled" when explicit Given Name / Surname labels exist; "mrz" when read from passport MRZ; "inferred" when only a single unlabelled full-name string is printed.',
+      description: 'Must be one of "labelled", "mrz", or "inferred". Use "labelled" when explicit Given Name / Surname labels OR a clearly labelled full-name column (e.g. Passenger Name, Full Name, Name, الاسم) exists; "mrz" when read from passport MRZ; "inferred" ONLY when no name label or column exists.',
     },
     original_script_name: {
       type: 'string',
@@ -158,10 +185,10 @@ const EXTRACTION_RESPONSE_JSON_SCHEMA = {
 
 const EXTRACTION_RULES = [
   '1. READ ACCURATELY WITHOUT GUESSING: Transcribe every visible character accurately. NEVER guess, hallucinate, or invent unclear or obscured characters. If any value (name, ID number, nationality) is blurry, cut off, or unclear, return empty string "" for that field and add "name", "id_number", or "nationality" to unclear_fields.',
-  '2. 100% ENGLISH LATIN OUTPUT ALWAYS: Return ALL values (name, given_name, surname, nationality, ID numbers) in English using Latin letters only (A-Z) and ASCII digits (0-9). If the document has an English/Latin version of the field (very common on passports, Iqama, national IDs, and in the MRZ), COPY that exactly instead of translating. Only if no Latin version exists, transliterate from the native script. Never return Arabic, Urdu, Bangla, Hindi, or any non-Latin characters in name, given_name, surname, or nationality. Nationality must be the English country adjective or country name (e.g. Saudi, Indian, Bangladeshi, Yemeni, Afghan). If original native script is also printed, you may record it ONLY in original_script_name / original_script_nationality.',
-  '3. HOLDER NAME & GIVEN-NAME-FIRST ORDER: Extract ONLY the person/holder name. Always map given_name and surname strictly by field LABELS (Surname / Given Name(s) / الاسم / اللقب / নাম / পদবি), NEVER by visual position (top/bottom). Always output name with Given Name(s) FIRST and Surname LAST ("<Given Name(s)> <Surname>"), e.g. Surname: MONDAL, Given Name(s): ABDUL FARUK -> "ABDUL FARUK MONDAL". On passports with MRZ (SURNAME<<GIVEN<NAMES), the part before "<<" is ALWAYS surname and after "<<" is ALWAYS given name(s). Set name_source to "labelled", "mrz", or "inferred" (when only a single unlabelled full-name string exists). Never pick sponsor/employer (الكفيل, صاحب العمل, Sponsor, Employer), profession (المهنة), religion (الديانة, مسلم, الإسلام), city (الرياض, جدة, الدمام), or document headers.',
-  '4. ID NUMBERS, DIGITS & PASSPORT MRZ CROSS-CHECK: Place each printed ID number in its matching field (Passport -> passport_number; Iqama/Resident ID -> iqama_number; National ID/CNIC/Emirates ID -> national_id_number; Visa -> visa_number), never confusing dates (تاريخ الميلاد, تاريخ الانتهاء, تاريخ الإصدار) with ID numbers. Convert all Eastern Arabic / Persian / Bengali digits (٠١٢٣٤٥٦٧٨٩, ۰۱۲۳۴۵۶۷۸۹, ০১২৩৪৫৬৭৮৯) to ASCII 0-9 keeping exact left-to-right digit order and full length (including leading zeros). For passports ONLY, if two clear ICAO MRZ lines are printed and individually legible, transcribe mrz_line1, mrz_line2, and mrz_document_number verbatim from this image; for Iqama/ID cards or whenever no clear MRZ is visible, leave mrz_line1, mrz_line2, and mrz_document_number blank ("").',
-  '5. TABLES & SPREADSHEETS: If the input is a spreadsheet, CSV, or Word table with multiple rows of people, return one entry per person row (skipping header/title rows).',
+  '2. ARABIC, ENGLISH & MIXED DOCUMENTS: Copy names and numbers exactly as printed. Do not translate, do not transliterate, and do not force Arabic and English names to match—if a name appears in both Arabic and English for the same person, return the English version in "name" and the exact Arabic version in "original_script_name". Return ALL values (name, given_name, surname, nationality, ID numbers) in English Latin letters (A-Z) and ASCII digits (0-9). Nationality must be the English country adjective or country name (e.g. Saudi, Indian, Bangladeshi, Yemeni, Afghan).',
+  '3. HOLDER NAME & GIVEN-NAME-FIRST ORDER: Extract ONLY the person/holder name. When separate Given Name and Surname labels exist (Surname / Given Name(s) / الاسم / اللقب / নাম / পদবি), map strictly by label and output "<Given Name(s)> <Surname>". When a document or table prints a single full-name column (e.g. Passenger Name, Full Name), keep the name exactly as printed—do NOT reorder it blindly—and set name_source to "labelled". On passports with MRZ (SURNAME<<GIVEN<NAMES), the part before "<<" is surname and after "<<" is given name(s) (name_source: "mrz"). Use name_source: "inferred" ONLY when no name label or column exists. Never pick sponsor/employer, profession, religion, city, or document headers.',
+  '4. ID NUMBERS, DIGITS & PASSPORT MRZ CROSS-CHECK: Place each printed ID number in its matching field (Passport -> passport_number; Iqama/Resident ID -> iqama_number; National ID/CNIC/Emirates ID -> national_id_number; Visa -> visa_number), never confusing dates with ID numbers. Convert Arabic-Indic / Eastern Arabic / Persian / Bengali digits to ASCII 0-9 for ID numbers only, keeping exact left-to-right digit order and full length. For passports ONLY, if two clear ICAO MRZ lines are printed and individually legible, transcribe mrz_line1, mrz_line2, and mrz_document_number verbatim; otherwise leave them blank ("").',
+  '5. PASSENGER TABLES, SKIPPING NON-PASSENGER TABLES & ROW ORDER: Detect passenger/person manifest tables (headers like SR, Passenger Name, Identity # / Iqama / ID, Nationality) in PDFs, spreadsheets, CSVs, and Word docs. Skip non-passenger tables such as driver tables (Driver Name, Mobile, Iqama, Vehicle) and date/destination/summary tables. If a page has no passenger rows, return an empty documents array [] for that page. Return rows in exact top-to-bottom order of the table. Do not sort. Do not merge or drop rows. Set page_number (1-based) and row_index (SR number or 1-based row position) on every row.',
 ];
 
 const EXTRACTION_PROMPT = [
@@ -469,18 +496,38 @@ function classifyGeminiHttpFailure(status: number, bodyText: string): Classified
 }
 
 function normalizeDocumentsOrEmpty(rawDocs: RawGeminiExtractedDoc[]): NormalizedExtractedDoc[] {
-  return rawDocs.length > 0
-    ? rawDocs.map((d) => normalizeExtractedDocument(d))
-    : [
-        normalizeExtractedDocument({
-          name: '',
-          passport_number: '',
-          iqama_number: '',
-          national_id_number: '',
-          visa_number: '',
-          nationality: '',
-        }),
-      ];
+  return rawDocs.length > 0 ? rawDocs.map((d) => normalizeExtractedDocument(d)) : [];
+}
+
+function buildGenerationConfigForModel(
+  model: GeminiModelDefinition,
+  responseJsonSchema: unknown
+): Record<string, unknown> {
+  const isGemini25 = model.id.startsWith('gemini-2.5');
+  if (isGemini25) {
+    return {
+      temperature: 0,
+      thinkingConfig: {
+        thinkingBudget: 0,
+      },
+      responseMimeType: 'application/json',
+      responseJsonSchema,
+    };
+  }
+  // Gemini 3 family: keep temperature at default (1.0), use thinkingLevel ("minimal" / "low")
+  return {
+    thinkingConfig: {
+      thinkingLevel: model.thinkingLevel,
+    },
+    responseMimeType: 'application/json',
+    responseJsonSchema,
+  };
+}
+
+function computeRetryBackoffWithJitterMs(attemptIdx: number): number {
+  const baseMs = GEMINI_MODEL_CONFIG.baseBackoffMs * Math.pow(2, attemptIdx);
+  const jitterFactor = 0.1 + Math.random() * 0.2; // 10% to 30% jitter
+  return Math.round(baseMs * (1 + jitterFactor));
 }
 
 async function runGeminiStructuredGeneration<TParsed>(params: {
@@ -538,10 +585,7 @@ async function runGeminiStructuredGeneration<TParsed>(params: {
   let lastStatusCode = 502;
 
   for (const model of modelResolution.models) {
-    const maxAttemptsForModel = Math.min(
-      4,
-      Math.max(1 + GEMINI_MODEL_CONFIG.maxRetriesPerModel, keyPool.length)
-    );
+    const maxAttemptsForModel = Math.max(1 + GEMINI_MODEL_CONFIG.maxRetriesPerModel, 4);
     const excludedKeyHashesForAttempt = new Set<string>();
 
     for (let attemptIdx = 0; attemptIdx < maxAttemptsForModel; attemptIdx++) {
@@ -584,14 +628,7 @@ async function runGeminiStructuredGeneration<TParsed>(params: {
                 parts,
               },
             ],
-            generationConfig: {
-              temperature: GEMINI_MODEL_CONFIG.temperature,
-              thinkingConfig: {
-                thinkingLevel: model.thinkingLevel,
-              },
-              responseMimeType: 'application/json',
-              responseJsonSchema,
-            },
+            generationConfig: buildGenerationConfigForModel(model, responseJsonSchema),
           }),
           signal: AbortSignal.timeout(GEMINI_MODEL_CONFIG.requestTimeoutMs),
         });
@@ -616,8 +653,7 @@ async function runGeminiStructuredGeneration<TParsed>(params: {
           if (attemptIdx + 1 < maxAttemptsForModel && classified.isRetryable) {
             attempts.push({ model: model.id, status: 'retry', reason: classified.message });
             if (!classified.isQuotaOrRate) {
-              const backoff = GEMINI_MODEL_CONFIG.baseBackoffMs * Math.pow(2, attemptIdx);
-              await sleepImpl(backoff);
+              await sleepImpl(computeRetryBackoffWithJitterMs(attemptIdx));
             }
             continue;
           }
@@ -645,8 +681,7 @@ async function runGeminiStructuredGeneration<TParsed>(params: {
           lastStatusCode = 502;
           if (attemptIdx + 1 < maxAttemptsForModel) {
             attempts.push({ model: model.id, status: 'retry', reason: lastErrorMessage });
-            const backoff = GEMINI_MODEL_CONFIG.baseBackoffMs * Math.pow(2, attemptIdx);
-            await sleepImpl(backoff);
+            await sleepImpl(computeRetryBackoffWithJitterMs(attemptIdx));
             continue;
           }
           attempts.push({ model: model.id, status: 'failed', reason: lastErrorMessage });
@@ -697,8 +732,7 @@ async function runGeminiStructuredGeneration<TParsed>(params: {
 
         if (attemptIdx + 1 < maxAttemptsForModel) {
           attempts.push({ model: model.id, status: 'retry', reason: msg.slice(0, 120) });
-          const backoff = GEMINI_MODEL_CONFIG.baseBackoffMs * Math.pow(2, attemptIdx);
-          await sleepImpl(backoff);
+          await sleepImpl(computeRetryBackoffWithJitterMs(attemptIdx));
           continue;
         }
 
@@ -769,6 +803,9 @@ export async function extractDocumentWithGemini(params: {
             mimeType,
             data: cachedInlineBase64,
           },
+          ...(mimeType === 'application/pdf'
+            ? { mediaResolution: { level: 'MEDIA_RESOLUTION_MEDIUM' } }
+            : {}),
         };
       }
       let uploaded = uploadedFilesByKeyHash.get(activeKey.keyHash);
@@ -790,6 +827,9 @@ export async function extractDocumentWithGemini(params: {
           mimeType,
           fileUri: uploaded.fileUri,
         },
+        ...(mimeType === 'application/pdf'
+          ? { mediaResolution: { level: 'MEDIA_RESOLUTION_MEDIUM' } }
+          : {}),
       };
     };
 

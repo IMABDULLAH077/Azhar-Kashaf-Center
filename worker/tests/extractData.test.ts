@@ -177,7 +177,7 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
     // Iqama / National ID cards never show MRZ mismatch warnings
     const iqamaWithStrayMrz = normalizeExtractedDocument({
       name: 'FATIMA AHMED',
-      iqama_number: '2456789012',
+      iqama_number: '2456789011',
       mrz_line1: 'P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<',
       mrz_line2: 'L898902C36UTO7408122F1204159ZE184226B<<<<<10',
       nationality: 'Egypt',
@@ -1006,7 +1006,7 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
     expect(geminiCallCount).toBe(2); // 1 rejected 429 on 3.6-flash + 1 single-image 200 OK on 3.5-flash-lite
     expect(seenModels).toEqual(['gemini-3.6-flash', 'gemini-3.5-flash-lite']);
     expect(seenThinkingLevels).toEqual(['minimal', 'minimal']);
-    expect(seenTemperatures).toEqual([0, 0]);
+    expect(seenTemperatures).toEqual([undefined, undefined]);
     expect(seenInlinePartsCounts).toEqual([1, 1]); // Strictly 1 file per Gemini request
     expect(runJson.jobId).toBe('job-single-1');
     expect(runJson.modelUsed).toBe('gemini-3.5-flash-lite');
@@ -1136,7 +1136,8 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
       originalScriptNationality: 'باكستاني',
       dates: ['1448/05/12', '2026-11-27'],
     });
-    expect(iqamaFromArabicCard.needsReview).toBeUndefined();
+    expect(iqamaFromArabicCard.checkIdWarning).toBe(true);
+    expect(iqamaFromArabicCard.warnings).toContain('check ID');
 
     // Compound spaceless Arabic names transliterate cleanly
     const compoundArabic = normalizeExtractedDocument({
