@@ -645,3 +645,34 @@ export function buildExtractCsvContent(
   }
   return lines.join('\r\n');
 }
+
+export function clampPreviewPage(page: number, totalPages: number): number {
+  const safeTotal = Math.max(1, Math.floor(totalPages || 1));
+  const safePage = Number.isFinite(page) ? Math.floor(page) : 1;
+  return Math.min(safeTotal, Math.max(1, safePage));
+}
+
+/**
+ * Collects distinct previewable image URLs sharing the same parentFileId (e.g. multi-image ZIP or DOCX).
+ */
+export function resolvePreviewImageSiblings(
+  rows: ReadonlyArray<Pick<ExtractTableRow, 'rowId' | 'jobId' | 'fileId' | 'parentFileId' | 'thumbnailUrl'>>,
+  targetRow: Pick<ExtractTableRow, 'rowId' | 'jobId' | 'fileId' | 'parentFileId' | 'thumbnailUrl'>
+): { urls: string[]; initialIndex: number } {
+  const urls: string[] = [];
+  const seenSources = new Set<string>();
+  let initialIndex = 0;
+
+  for (const r of rows) {
+    if (r.parentFileId !== targetRow.parentFileId || !r.thumbnailUrl) continue;
+    const sourceKey = r.fileId || r.jobId;
+    if (seenSources.has(sourceKey)) continue;
+    seenSources.add(sourceKey);
+    if (r.rowId === targetRow.rowId || sourceKey === (targetRow.fileId || targetRow.jobId)) {
+      initialIndex = urls.length;
+    }
+    urls.push(r.thumbnailUrl);
+  }
+
+  return { urls, initialIndex };
+}
