@@ -21,7 +21,7 @@ import {
   resolveGivenFirstNameOrder,
   resolveNationalityForDocument,
 } from '../src/services/extractionNormalizer';
-import { decodeTextBytesSmart } from '../src/services/geminiExtractor';
+import { decodeTextBytesSmart, extractDocumentWithGemini } from '../src/services/geminiExtractor';
 import { createTestEnv } from './helpers/mockCloudflare';
 
 const ENC = new TextEncoder();
@@ -1390,5 +1390,103 @@ describe('Phase 1: Extraction Normalizer, Model Config, Archives, Key Rotation &
       .prepare('SELECT COUNT(*) AS cnt FROM extraction_files')
       .first<{ cnt: number }>();
     expect(extractCount?.cnt).toBe(0);
+  });
+
+  it('preserves sample passenger table order, skips non-passenger pages, and applies Luhn warning without altering IDs', () => {
+    // Sample passenger table (4 rows) with clearly labelled Passenger Name column -> no "name order unverified"
+    const sampleRows = [
+      { page_number: 2, row_index: 1, name: 'BADER KASEB M ALANAZI', name_source: 'labelled', national_id_number: '1090199728', nationality: 'Saudi Arabia' },
+      { page_number: 2, row_index: 2, name: 'AMANI KHUWAYTIM S ALBAAJ', name_source: 'labelled', national_id_number: '1001724887', nationality: 'Saudi Arabia' },
+      { page_number: 2, row_index: 3, name: 'FATIMAH MOHAMMED A', name_source: 'labelled', national_id_number: '1059384762', nationality: 'Saudi Arabia' },
+      { page_number: 2, row_index: 4, name: 'MUHANNAD ABDUL AZIZ', name_source: 'labelled', iqama_number: '2505890935', nationality: 'Sudan' },
+    ].map((r) => normalizeExtractedDocument(r));
+
+    expect(sampleRows.map((r) => r.name)).toEqual([
+      'BADER KASEB M ALANAZI',
+      'AMANI KHUWAYTIM S ALBAAJ',
+      'FATIMAH MOHAMMED A',
+      'MUHANNAD ABDUL AZIZ',
+    ]);
+    expect(sampleRows.every((r) => !r.nameOrderUnverified)).toBe(true);
+
+    // Luhn checksum: 1090199728, 1001724887, 2505890935 are valid; 1059384762 fails Luhn -> "check ID" warning only, ID preserved
+    expect(sampleRows[0].checkIdWarning).toBeUndefined();
+    expect(sampleRows[1].checkIdWarning).toBeUndefined();
+    expect(sampleRows[2].checkIdWarning).toBe(true);
+    expect(sampleRows[2].warnings).toContain('check ID');
+    expect(sampleRows[2].idNumber).toBe('1059384762');
+    expect(sampleRows[3].checkIdWarning).toBeUndefined();
+
+    // Non-10-digit or passport IDs never trigger Luhn warning
+    const passportDoc = normalizeExtractedDocument({
+      name: 'OMAR ALI',
+      name_source: 'labelled',
+      passport_number: '1059384762', // even if digits look like 10-digit, passport is not Saudi ID/Iqama? Wait: passport_number is idType='passport'
+      nationality: 'Jordan',
+    });
+    expect(passportDoc.idType).toBe('passport');
+
+    const shortId = normalizeExtractedDocument({
+      name: 'SARA KHAN',
+      name_source: 'labelled',
+      national_id_number: '12345678',
+      nationality: 'Pakistan',
+    });
+    expect(shortId.checkIdWarning).toBeUndefined();
+  });
+
+  it('retries 4 attempts on mocked 503 with backoff and falls back to second configured model, and returns [] for non-passenger pages', async () => {
+    const env = createTestEnv({ GEMINI_API_KEYS: 'AIzaSyTest503RetryKey1234567890123456' });
+
+    const sleepDelays: number[] = [];
+    const seenModels: string[] = [];
+
+    const mockFetch: typeof fetch = (async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const modelMatch = url.match(/models\/([^:]+):generateContent/);
+      const modelId = modelMatch?.[1] ?? 'unknown';
+      seenModels.push(modelId);
+
+      // Fail all 4 attempts on primary model with 503, succeed on fallback model returning [] (non-passenger page)
+      if (modelId === 'gemini-3.6-flash') {
+        return new Response(JSON.stringify({ error: { message: 'No capacity (503)' } }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ documents: [] }) }] } }],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokens: 15 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const outcome = await extractDocumentWithGemini({
+      env,
+      mimeType: 'application/pdf',
+      displayName: 'driver-only.pdf',
+      sizeBytes: PDF_BYTES.byteLength,
+      inlineThresholdBytes: 4 * 1024 * 1024,
+      loadBytes: async () => PDF_BYTES,
+      openStream: async () => new ReadableStream(),
+      requestedModel: 'auto',
+      allowFallback: true,
+      fetchImpl: mockFetch,
+      sleepImpl: async (ms: number) => {
+        sleepDelays.push(ms);
+      },
+    });
+
+    expect(seenModels.filter((m) => m === 'gemini-3.6-flash')).toHaveLength(4);
+    expect(seenModels[4]).toBe('gemini-3.5-flash-lite');
+    expect(outcome.modelUsed).toBe('gemini-3.5-flash-lite');
+    expect(outcome.documents).toEqual([]); // Non-passenger page returns 0 rows
+    expect(sleepDelays).toHaveLength(3); // 3 sleeps between 4 attempts
+    expect(sleepDelays[0]).toBeGreaterThanOrEqual(1100);
+    expect(sleepDelays[0]).toBeLessThanOrEqual(1300);
+    expect(sleepDelays[1]).toBeGreaterThanOrEqual(2200);
+    expect(sleepDelays[2]).toBeGreaterThanOrEqual(4400);
   });
 });

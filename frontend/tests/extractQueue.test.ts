@@ -518,4 +518,205 @@ describe('Extract Queue Reliability, Job ID Isolation, Retries, Caching & Stress
     expect(merged[0].mrzMismatch).toBe(false);
     expect(merged[0].needsReview).toBe(false);
   });
+
+  it('preserves upload order (fileSeq, pageNumber, rowIndex) when 3 files finish in reverse order, removes empty PDF pages, and isolates failed files', async () => {
+    const file1: ExtractTableRow = {
+      ...makeQueuedRow(1, 'file1_manifest.pdf'),
+      fileSeq: 0,
+      kind: 'pdf',
+      pageNumber: 1,
+      rowIndex: 0,
+    };
+    const file2: ExtractTableRow = {
+      ...makeQueuedRow(2, 'file2_fail.jpg'),
+      fileSeq: 1,
+      kind: 'image',
+      pageNumber: null,
+      rowIndex: 0,
+    };
+    const file3: ExtractTableRow = {
+      ...makeQueuedRow(3, 'file3_pass.pdf'),
+      fileSeq: 2,
+      kind: 'pdf',
+      pageNumber: 1,
+      rowIndex: 0,
+    };
+
+    let rows: ExtractTableRow[] = [file1, file2, file3];
+
+    // Simulate parallel completion in reverse order: file3 finishes first, file2 fails, file1 finishes last
+    // file1 is a multi-page PDF with an empty first page (driver/destination) and 4 passengers on page 2
+    const jobs = [
+      { idx: 2, delayMs: 5 },
+      { idx: 1, delayMs: 15 },
+      { idx: 0, delayMs: 30 },
+    ];
+
+    await Promise.allSettled(
+      jobs.map(async ({ idx, delayMs }) => {
+        await new Promise((r) => setTimeout(r, delayMs));
+        if (idx === 2) {
+          rows = applyVerifiedExtractionResult(rows, {
+            requestedJobId: file3.jobId,
+            elapsedMs: delayMs,
+            response: {
+              ok: true,
+              jobId: file3.jobId,
+              fileId: 'f-3',
+              modelUsed: 'gemini-3.6-flash',
+              durationMs: delayMs,
+              documents: [
+                {
+                  pageNumber: 1,
+                  rowIndex: 1,
+                  name: 'ZAINAB HASSAN',
+                  idNumber: 'P555111',
+                  idType: 'passport',
+                  nationality: 'Saudi Arabia',
+                  confidence: 0.96,
+                },
+              ],
+              attempts: [],
+            },
+          });
+        } else if (idx === 1) {
+          rows = rows.map((r) =>
+            r.jobId === file2.jobId
+              ? { ...r, status: 'failed' as const, errorMessage: 'Model 503 No capacity' }
+              : r
+          );
+        } else {
+          // file1: page 1 has NO passenger rows (only driver/destination); page 2 has 4 passengers in exact table order
+          rows = applyVerifiedExtractionResult(rows, {
+            requestedJobId: file1.jobId,
+            elapsedMs: delayMs,
+            response: {
+              ok: true,
+              jobId: file1.jobId,
+              fileId: 'f-1',
+              modelUsed: 'gemini-3.6-flash',
+              durationMs: delayMs,
+              documents: [
+                {
+                  pageNumber: 2,
+                  rowIndex: 1,
+                  name: 'BADER KASEB M ALANAZI',
+                  idNumber: '1090199728',
+                  idType: 'national_id',
+                  nationality: 'Saudi Arabia',
+                  confidence: 0.95,
+                },
+                {
+                  pageNumber: 2,
+                  rowIndex: 2,
+                  name: 'AMANI KHUWAYTIM S ALBAAJ',
+                  idNumber: '1001724887',
+                  idType: 'national_id',
+                  nationality: 'Saudi Arabia',
+                  confidence: 0.95,
+                },
+                {
+                  pageNumber: 2,
+                  rowIndex: 3,
+                  name: 'FATIMAH MOHAMMED A',
+                  idNumber: '1059384762',
+                  idType: 'national_id',
+                  nationality: 'Saudi Arabia',
+                  checkIdWarning: true,
+                  warnings: ['check ID'],
+                  confidence: 0.95,
+                },
+                {
+                  pageNumber: 2,
+                  rowIndex: 4,
+                  name: 'MUHANNAD ABDUL AZIZ',
+                  idNumber: '2505890935',
+                  idType: 'iqama',
+                  nationality: 'Sudan',
+                  confidence: 0.95,
+                },
+              ],
+              attempts: [],
+            },
+          });
+        }
+      })
+    );
+
+    // Order must be: file1's 4 passengers in table order, then failed file2, then file3
+    expect(rows.map((r) => (r.status === 'failed' ? 'FAILED:file2' : r.name))).toEqual([
+      'BADER KASEB M ALANAZI',
+      'AMANI KHUWAYTIM S ALBAAJ',
+      'FATIMAH MOHAMMED A',
+      'MUHANNAD ABDUL AZIZ',
+      'FAILED:file2',
+      'ZAINAB HASSAN',
+    ]);
+    expect(rows[2].checkIdWarning).toBe(true);
+
+    // Also verify an empty non-passenger PDF page creates NO blank row
+    const emptyPdfRow: ExtractTableRow = {
+      ...makeQueuedRow(99, 'empty-driver-page.pdf'),
+      fileSeq: 3,
+      kind: 'pdf',
+      pageNumber: 1,
+      rowIndex: 0,
+    };
+    const afterEmptyPage = applyVerifiedExtractionResult([...rows, emptyPdfRow], {
+      requestedJobId: emptyPdfRow.jobId,
+      elapsedMs: 10,
+      response: {
+        ok: true,
+        jobId: emptyPdfRow.jobId,
+        fileId: 'f-99',
+        modelUsed: 'gemini-3.6-flash',
+        durationMs: 10,
+        documents: [],
+        attempts: [],
+      },
+    });
+    expect(afterEmptyPage).toHaveLength(rows.length);
+  });
+
+  it('retries up to 4 attempts on mocked 503 with 10-30% jitter backoff before falling back', async () => {
+    const sleepCalls: number[] = [];
+    const triedModels: string[] = [];
+
+    const res = await runSingleJobWithRetry({
+      jobId: 'job-503-fe',
+      initialModel: 'gemini-3.6-flash',
+      allowFallback: true,
+      availableModels: [
+        { id: 'gemini-3.6-flash', priority: 1 },
+        { id: 'gemini-3.5-flash-lite', priority: 2 },
+      ],
+      maxRetries: 3, // 4 total attempts
+      baseBackoffMs: 1000,
+      jitterRatio: () => 0.5, // 20% jitter
+      sleepImpl: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      executeAttempt: async ({ model, attempt }) => {
+        triedModels.push(model);
+        if (attempt < 3) {
+          const err = new Error('503 Service Unavailable') as Error & { status?: number };
+          err.status = 503;
+          throw err;
+        }
+        return {
+          ok: true,
+          jobId: 'job-503-fe',
+          fileId: 'f-503',
+          modelUsed: model,
+          durationMs: 50,
+          documents: [],
+          attempts: [],
+        };
+      },
+    });
+
+    expect(triedModels).toEqual(['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'auto', 'auto']);
+    expect(sleepCalls).toEqual([1200, 2400, 4800]); // 1s, 2s, 4s with 20% jitter
+    expect(res.ok).toBe(true);
+  });
 });
