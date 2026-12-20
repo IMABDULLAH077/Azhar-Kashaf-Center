@@ -26,11 +26,9 @@ const AllFilesDataSection = lazy(() =>
   import('../components/AllFilesDataSection').then((m) => ({ default: m.AllFilesDataSection }))
 );
 import { QRPreview } from '../components/QRPreview';
-import { TurnstileBox } from '../components/TurnstileBox';
 import {
   createShortLink,
   deleteUploadedItem,
-  TURNSTILE_SITE_KEY,
   uploadFileWithProgress,
   warmupApiConnection,
   type CreatedQrRecord,
@@ -97,9 +95,6 @@ export function HomePage() {
   const [bgColor, setBgColor] = useState(initialQrPrefs.bgColor);
   const [safeMargin, setSafeMargin] = useState(initialQrPrefs.safeMargin);
 
-  const [turnstileToken, setTurnstileToken] = useState('');
-  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
-
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -165,7 +160,6 @@ export function HomePage() {
       mode: 'link' | 'image' | 'document';
       url?: string;
       file?: File | null;
-      token: string;
     }) => {
       const reqId = ++generateReqIdRef.current;
       setError(null);
@@ -179,11 +173,10 @@ export function HomePage() {
       try {
         const created =
           params.mode === 'link'
-            ? await createShortLink(params.url ?? '', params.token)
+            ? await createShortLink(params.url ?? '')
             : await uploadFileWithProgress({
                 file: params.file!,
                 category: params.mode,
-                turnstileToken: params.token,
                 onProgress: (pct) => {
                   if (generateReqIdRef.current === reqId) setProgress(pct);
                 },
@@ -203,11 +196,9 @@ export function HomePage() {
         setRecord(created);
         setAssets(qr);
         saveRecentRecord(created);
-        setTurnstileResetKey((k) => k + 1);
       } catch (err) {
         if (generateReqIdRef.current !== reqId) return;
         setError(err instanceof Error ? err.message : 'Something went wrong while generating your QR.');
-        setTurnstileResetKey((k) => k + 1);
       } finally {
         if (generateReqIdRef.current === reqId) {
           setLoading(false);
@@ -283,10 +274,9 @@ export function HomePage() {
   const canSubmit = useMemo(() => {
     if (loading || contrast.isBlocked) return false;
     if (activeTab === 'text') return textInput.trim().length > 0;
-    if (TURNSTILE_SITE_KEY && !turnstileToken) return false;
     if (activeTab === 'link') return urlInput.trim().length > 0;
     return selectedFile !== null;
-  }, [loading, contrast.isBlocked, turnstileToken, activeTab, urlInput, textInput, selectedFile]);
+  }, [loading, contrast.isBlocked, activeTab, urlInput, textInput, selectedFile]);
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -322,11 +312,6 @@ export function HomePage() {
       return;
     }
 
-    if (TURNSTILE_SITE_KEY && !turnstileToken) {
-      setError('Please complete the security verification check.');
-      return;
-    }
-
     let validUrl = '';
     if (activeTab === 'link') {
       const check = validateUrlInput(urlInput);
@@ -350,7 +335,6 @@ export function HomePage() {
       mode: activeTab,
       url: validUrl,
       file: selectedFile,
-      token: turnstileToken,
     });
   };
 
@@ -975,11 +959,6 @@ export function HomePage() {
                       </span>
                     </div>
                   )}
-                </div>
-
-                {/* Turnstile Captcha (only needed for server-backed Link/Image/Document tabs) */}
-                <div className={activeTab === 'text' ? 'hidden' : undefined}>
-                  <TurnstileBox onToken={setTurnstileToken} resetTrigger={turnstileResetKey} />
                 </div>
 
                 {/* Upload Progress Bar */}

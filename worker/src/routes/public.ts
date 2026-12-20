@@ -332,13 +332,16 @@ export function createPublicRoutes() {
       return c.json({ error: 'Invalid JSON request body.' }, 400);
     }
 
-    const turnstile = await verifyTurnstileToken({
-      token: body.turnstileToken,
-      secretKey: c.env.TURNSTILE_SECRET_KEY,
-      remoteIp: ip,
-    });
-    if (!turnstile.ok) {
-      return c.json({ error: turnstile.error ?? 'Security check failed.' }, 403);
+    const turnstileToken = (body.turnstileToken ?? '').trim();
+    if (turnstileToken.length > 0) {
+      const turnstile = await verifyTurnstileToken({
+        token: turnstileToken,
+        secretKey: c.env.TURNSTILE_SECRET_KEY,
+        remoteIp: ip,
+      });
+      if (!turnstile.ok) {
+        return c.json({ error: turnstile.error ?? 'Security check failed.' }, 403);
+      }
     }
 
     const reqOrigin = new URL(c.req.url).origin;
@@ -432,7 +435,7 @@ export function createPublicRoutes() {
       }
 
       const turnstileToken = (body.turnstileToken ?? '').trim();
-      if (metaCheck.category !== 'document' || turnstileToken.length > 0) {
+      if (turnstileToken.length > 0) {
         const turnstile = await verifyTurnstileToken({
           token: turnstileToken,
           secretKey: c.env.TURNSTILE_SECRET_KEY,
@@ -526,13 +529,16 @@ export function createPublicRoutes() {
         return c.json({ error: 'Invalid or expired source upload token.' }, 403);
       }
     } else {
-      const turnstile = await verifyTurnstileToken({
-        token: body.turnstileToken,
-        secretKey: c.env.TURNSTILE_SECRET_KEY,
-        remoteIp: ip,
-      });
-      if (!turnstile.ok) {
-        return c.json({ error: turnstile.error ?? 'Security check failed.' }, 403);
+      const turnstileToken = (body.turnstileToken ?? '').trim();
+      if (turnstileToken.length > 0) {
+        const turnstile = await verifyTurnstileToken({
+          token: turnstileToken,
+          secretKey: c.env.TURNSTILE_SECRET_KEY,
+          remoteIp: ip,
+        });
+        if (!turnstile.ok) {
+          return c.json({ error: turnstile.error ?? 'Security check failed.' }, 403);
+        }
       }
     }
 
@@ -751,9 +757,8 @@ export function createPublicRoutes() {
         return c.json({ error: 'Conversion upload ticket was already used.' }, 403);
       }
       convertedTicketNonce = checkedTicket.nonce;
-    } else if (category !== 'document' || (turnstileToken ?? '').trim().length > 0) {
-      // Verify Turnstile before accepting file bytes into R2
-      // (Edit QR in File document uploads omit Turnstile token and rely on rate limiting)
+    } else if ((turnstileToken ?? '').trim().length > 0) {
+      // Verify Turnstile only when a token is provided (Generate QR and Edit QR in File omit Turnstile and rely on rate limiting)
       const turnstile = await verifyTurnstileToken({
         token: turnstileToken,
         secretKey: c.env.TURNSTILE_SECRET_KEY,

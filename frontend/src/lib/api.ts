@@ -137,11 +137,11 @@ export async function fetchApiCapabilities(): Promise<ApiCapabilities> {
   }
 }
 
-export async function createShortLink(url: string, turnstileToken: string): Promise<CreatedQrRecord> {
+export async function createShortLink(url: string, turnstileToken?: string): Promise<CreatedQrRecord> {
   const res = await fetchWithRetry(`${API_BASE_URL}/api/link`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, turnstileToken }),
+    body: JSON.stringify(turnstileToken ? { url, turnstileToken } : { url }),
   });
   const data = (await res.json()) as CreatedQrRecord & { error?: string };
   if (!res.ok) {
@@ -153,7 +153,7 @@ export async function createShortLink(url: string, turnstileToken: string): Prom
 function sendSingleUploadXhr(params: {
   file: File;
   category: UploadCategory;
-  turnstileToken: string;
+  turnstileToken?: string;
   convertedUploadTicket?: string;
   onProgress: (pct: number) => void;
 }): Promise<CreatedQrRecord> {
@@ -166,7 +166,9 @@ function sendSingleUploadXhr(params: {
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
     xhr.setRequestHeader('X-File-Category', category);
-    xhr.setRequestHeader('X-Turnstile-Token', turnstileToken);
+    if (turnstileToken) {
+      xhr.setRequestHeader('X-Turnstile-Token', turnstileToken);
+    }
     if (convertedUploadTicket) {
       xhr.setRequestHeader('X-Converted-Upload-Ticket', convertedUploadTicket);
     }
@@ -205,7 +207,7 @@ function sendSingleUploadXhr(params: {
 export async function uploadFileWithProgress(params: {
   file: File;
   category: UploadCategory;
-  turnstileToken: string;
+  turnstileToken?: string;
   convertedUploadTicket?: string;
   onProgress: (pct: number) => void;
 }): Promise<CreatedQrRecord> {
