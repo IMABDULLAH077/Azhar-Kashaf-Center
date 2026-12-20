@@ -22,6 +22,7 @@ export interface Env {
 }
 
 export type ItemType = 'link' | 'image' | 'document' | 'video';
+export type BundleStatus = 'active' | 'removed' | 'blocked';
 export type ItemStatus = 'active' | 'removed' | 'blocked';
 export type ReportStatus = 'open' | 'reviewing' | 'resolved' | 'dismissed';
 
@@ -162,4 +163,20 @@ export interface ExtractionFileRow {
   created_at: number;
   expires_at: number;
   status: 'active' | 'removed';
+}
+
+export interface BundleRow {
+  id: string;
+  delete_token_hash: string | null;
+  file_count: number;
+  total_bytes: number;
+  created_at: number;
+  status: BundleStatus;
+  removed_reason: string | null;
+}
+
+export interface BundleItemRow {
+  bundle_id: string;
+  file_id: string;
+  sort_order: number;
 }
