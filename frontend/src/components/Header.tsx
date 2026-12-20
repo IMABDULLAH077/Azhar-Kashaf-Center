@@ -57,7 +57,7 @@ export function Header() {
           <nav
             aria-label="Service sections"
             role="tablist"
-            className="hidden md:flex items-center p-1 rounded-full ck-surface-recessed gap-1"
+            className="hidden lg:flex items-center p-1 rounded-full ck-surface-recessed gap-1 shrink-0"
           >
             {NAV_SECTIONS.map(({ id, label, icon: Icon }) => {
               const active = isHomeRoute && homeSection === id;
@@ -68,7 +68,7 @@ export function Header() {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setHomeSection(id)}
-                  className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs sm:text-[13px] font-semibold transition-all duration-150 cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 px-3 xl:px-4 py-1.5 rounded-full text-xs xl:text-[13px] font-semibold whitespace-nowrap shrink-0 transition-all duration-150 cursor-pointer ${
                     active
                       ? 'bg-[#0A1832] text-white dark:bg-[#E8B94F] dark:text-[#0B0B0F] shadow-sm'
                       : 'ck-text-muted hover:text-[var(--ck-text)] hover:bg-[var(--ck-surface)]'
@@ -113,13 +113,13 @@ export function Header() {
         </div>
       </div>
 
-      {/* Mobile & Small Tablet Segmented Pill Bar */}
+      {/* Mobile & Tablet Segmented Pill Bar */}
       {!isAdminRoute && (
-        <div className="md:hidden border-t ck-border-hairline px-3 py-2 bg-[var(--ck-surface)]">
+        <div className="lg:hidden border-t ck-border-hairline px-3 py-2 bg-[var(--ck-surface)]">
           <nav
             aria-label="Mobile service sections"
             role="tablist"
-            className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-2xl sm:rounded-full ck-surface-recessed max-w-xl mx-auto"
+            className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-2xl sm:rounded-full ck-surface-recessed max-w-2xl mx-auto"
           >
             {NAV_SECTIONS.map(({ id, label, icon: Icon }) => {
               const active = isHomeRoute && homeSection === id;
@@ -130,7 +130,7 @@ export function Header() {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setHomeSection(id)}
-                  className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-full text-[11px] font-bold transition-all cursor-pointer ${
+                  className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-full text-[11px] font-bold whitespace-nowrap transition-all cursor-pointer ${
                     active
                       ? 'bg-[#0A1832] text-white dark:bg-[#E8B94F] dark:text-[#0B0B0F] shadow-xs'
                       : 'ck-text-muted hover:text-[var(--ck-text)]'
