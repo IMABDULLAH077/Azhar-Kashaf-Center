@@ -56,7 +56,7 @@ export const MIN_IMAGE_SIZE_FRAC = 0.04;
 export const MAX_IMAGE_WIDTH_FRAC = 0.95;
 export const MIN_IMAGE_SLIDER_PCT = 5;
 export const MAX_IMAGE_SLIDER_PCT = 90;
-export const DEFAULT_IMAGE_WIDTH_FRAC = 0.24;
+export const DEFAULT_IMAGE_WIDTH_FRAC = 0.3;
 export const DEFAULT_SNAP_MARGIN_FRAC = 0.04;
 
 export function clampImageBox(
