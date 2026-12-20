@@ -647,11 +647,11 @@ export function EditDocumentSection() {
                   )}
                 </div>
 
-                <div className="flex flex-col items-center gap-1.5 max-w-md">
-                  <h1 className="font-display text-xl sm:text-2xl font-bold ck-text-main text-balance">
+                <div className="flex flex-col items-center gap-1 max-w-md text-center">
+                  <h1 className="font-display text-lg sm:text-[19px] font-semibold leading-snug ck-text-main text-center">
                     Drop your DOCX or PDF here or click to browse
                   </h1>
-                  <p className="text-xs sm:text-sm ck-text-muted">
+                  <p className="text-xs ck-text-muted text-center">
                     Only DOCX and PDF. Max 25 MB.
                   </p>
                 </div>
