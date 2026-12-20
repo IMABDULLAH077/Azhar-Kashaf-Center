@@ -19,6 +19,7 @@ export interface CreatedQrRecord {
   originalName?: string;
   targetUrl?: string;
   sizeBytes?: number;
+  fileCount?: number;
   createdAt: number;
 }
 
@@ -439,8 +440,26 @@ export async function convertWordToPdf(params: {
   });
 }
 
-export async function deleteUploadedItem(id: string, deleteToken: string): Promise<void> {
-  const res = await fetchWithRetry(`${API_BASE_URL}/api/f/${encodeURIComponent(id)}`, {
+export async function createFileBundle(fileIds: string[]): Promise<CreatedQrRecord> {
+  const res = await fetchWithRetry(`${API_BASE_URL}/api/bundles`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileIds }),
+  });
+  const data = (await res.json().catch(() => ({}))) as CreatedQrRecord & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not create file bundle.');
+  }
+  return data;
+}
+
+export async function deleteUploadedItem(
+  id: string,
+  deleteToken: string,
+  type?: RecordType
+): Promise<void> {
+  const prefix = type === 'bundle' ? 'b' : 'f';
+  const res = await fetchWithRetry(`${API_BASE_URL}/api/${prefix}/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: {
       'Content-Type': 'application/json',
