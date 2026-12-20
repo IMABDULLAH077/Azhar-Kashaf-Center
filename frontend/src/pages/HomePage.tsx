@@ -22,6 +22,9 @@ import { FeatureCards } from '../components/FeatureCards';
 const DocumentQrEditor = lazy(() =>
   import('../components/DocumentQrEditor').then((m) => ({ default: m.DocumentQrEditor }))
 );
+const EditDocumentSection = lazy(() =>
+  import('../components/EditDocumentSection').then((m) => ({ default: m.EditDocumentSection }))
+);
 const AllFilesDataSection = lazy(() =>
   import('../components/AllFilesDataSection').then((m) => ({ default: m.AllFilesDataSection }))
 );
@@ -1017,6 +1020,16 @@ export function HomePage() {
             </div>
           </section>
         </>
+      ) : homeSection === 'edit-document' ? (
+        <Suspense
+          fallback={
+            <div className="max-w-3xl mx-auto px-4 py-14 text-center text-sm ck-text-muted">
+              Loading document image editor...
+            </div>
+          }
+        >
+          <EditDocumentSection />
+        </Suspense>
       ) : homeSection === 'edit-file' ? (
         <Suspense
           fallback={
@@ -1039,7 +1052,7 @@ export function HomePage() {
         </Suspense>
       )}
 
-      <FeatureCards />
+      {homeSection !== 'edit-document' && <FeatureCards />}
     </main>
   );
 }
