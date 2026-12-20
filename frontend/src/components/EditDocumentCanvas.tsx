@@ -31,29 +31,24 @@ interface EditDocumentCanvasProps {
   ) => void;
 }
 
-const CORNER_HANDLE_BASE = {
-  width: '18px',
-  height: '18px',
+const BOTTOM_RIGHT_HANDLE_STYLE = {
+  width: '28px',
+  height: '28px',
+  right: '-14px',
+  bottom: '-14px',
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
   touchAction: 'none' as const,
+  cursor: 'nwse-resize',
   zIndex: 30,
 };
 
-const EDGE_HANDLE_BASE = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  touchAction: 'none' as const,
-  zIndex: 25,
-};
-
-function HandleDot({ ariaLabel }: { ariaLabel: string }) {
+function ResizeDotHandle() {
   return (
     <span
-      aria-label={ariaLabel}
-      className="w-3 h-3 rounded-full bg-[#E5A93B] border-2 border-white dark:border-[#12100C] shadow-sm pointer-events-none block ring-1 ring-[#7E5700]/30"
+      aria-label="Resize image"
+      className="w-3.5 h-3.5 rounded-full bg-[#E5A93B] border-2 border-white dark:border-[#12100C] shadow-md pointer-events-none block ring-2 ring-[#E5A93B]/35"
     />
   );
 }
@@ -286,72 +281,26 @@ export function EditDocumentCanvas({
               enableResizing={
                 enableHandles
                   ? {
-                      top: true,
-                      right: true,
-                      bottom: true,
-                      left: true,
-                      topRight: true,
+                      top: false,
+                      right: false,
+                      bottom: false,
+                      left: false,
+                      topRight: false,
                       bottomRight: true,
-                      bottomLeft: true,
-                      topLeft: true,
+                      bottomLeft: false,
+                      topLeft: false,
                     }
                   : false
               }
               resizeHandleComponent={
                 showActiveChrome
                   ? {
-                      topLeft: <HandleDot ariaLabel="Resize top-left corner" />,
-                      topRight: <HandleDot ariaLabel="Resize top-right corner" />,
-                      bottomLeft: <HandleDot ariaLabel="Resize bottom-left corner" />,
-                      bottomRight: <HandleDot ariaLabel="Resize bottom-right corner" />,
-                      top: <HandleDot ariaLabel="Resize top edge" />,
-                      bottom: <HandleDot ariaLabel="Resize bottom edge" />,
-                      left: <HandleDot ariaLabel="Resize left edge" />,
-                      right: <HandleDot ariaLabel="Resize right edge" />,
+                      bottomRight: <ResizeDotHandle />,
                     }
                   : undefined
               }
               resizeHandleStyles={{
-                topLeft: { ...CORNER_HANDLE_BASE, top: '-9px', left: '-9px', cursor: 'nwse-resize' },
-                topRight: { ...CORNER_HANDLE_BASE, top: '-9px', right: '-9px', cursor: 'nesw-resize' },
-                bottomLeft: { ...CORNER_HANDLE_BASE, bottom: '-9px', left: '-9px', cursor: 'nesw-resize' },
-                bottomRight: { ...CORNER_HANDLE_BASE, bottom: '-9px', right: '-9px', cursor: 'nwse-resize' },
-                top: {
-                  ...EDGE_HANDLE_BASE,
-                  width: '20px',
-                  height: '16px',
-                  top: '-8px',
-                  left: '50%',
-                  marginLeft: '-10px',
-                  cursor: 'ns-resize',
-                },
-                bottom: {
-                  ...EDGE_HANDLE_BASE,
-                  width: '20px',
-                  height: '16px',
-                  bottom: '-8px',
-                  left: '50%',
-                  marginLeft: '-10px',
-                  cursor: 'ns-resize',
-                },
-                left: {
-                  ...EDGE_HANDLE_BASE,
-                  width: '16px',
-                  height: '20px',
-                  left: '-8px',
-                  top: '50%',
-                  marginTop: '-10px',
-                  cursor: 'ew-resize',
-                },
-                right: {
-                  ...EDGE_HANDLE_BASE,
-                  width: '16px',
-                  height: '20px',
-                  right: '-8px',
-                  top: '50%',
-                  marginTop: '-10px',
-                  cursor: 'ew-resize',
-                },
+                bottomRight: BOTTOM_RIGHT_HANDLE_STYLE,
               }}
               onDragStart={() => onSelectPlacement(placement.id)}
               onDrag={(_e, d) => {

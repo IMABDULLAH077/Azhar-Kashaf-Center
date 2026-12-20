@@ -383,18 +383,42 @@ export function EditDocumentSection() {
 
       if (added.length > 0) {
         setImages((prev) => [...prev, ...added]);
-        setSelectedImageId(added[added.length - 1].id);
+        if (currentPageGeom) {
+          const baseOffset = currentPagePlacements.length;
+          const newPlacements = added.map((img, idx) =>
+            createDefaultImagePlacement({
+              id: `place-${crypto.randomUUID()}`,
+              image: img,
+              pageGeom: currentPageGeom,
+              offsetIndex: baseOffset + idx,
+            })
+          );
+          const lastPlacement = newPlacements[newPlacements.length - 1];
+          setPlacements((prev) => [...prev, ...newPlacements]);
+          setSelectedPlacementId(lastPlacement.id);
+          setSelectedImageId(lastPlacement.imageId);
+        } else {
+          setSelectedImageId(added[added.length - 1].id);
+        }
       }
       if (errors.length > 0) {
         setImageError(errors.join(' '));
       }
     },
-    []
+    [currentPageGeom, currentPagePlacements.length]
   );
 
   const handleSelectAndPlaceImage = useCallback(
     (image: UploadedDocImage) => {
       setSelectedImageId(image.id);
+      const existing = placements.find((p) => p.imageId === image.id);
+      if (existing) {
+        if (existing.pageIndex !== currentPageIndex) {
+          setCurrentPageIndex(existing.pageIndex);
+        }
+        setSelectedPlacementId(existing.id);
+        return;
+      }
       if (!currentPageGeom) return;
       const newPlacement = createDefaultImagePlacement({
         id: `place-${crypto.randomUUID()}`,
@@ -405,7 +429,7 @@ export function EditDocumentSection() {
       setPlacements((prev) => [...prev, newPlacement]);
       setSelectedPlacementId(newPlacement.id);
     },
-    [currentPageGeom, currentPagePlacements.length]
+    [placements, currentPageIndex, currentPageGeom, currentPagePlacements.length]
   );
 
   const handleRemoveUploadedImage = useCallback((imageId: string) => {
@@ -838,7 +862,7 @@ export function EditDocumentSection() {
 
                 <span className="inline-flex items-center gap-1.5 rounded-full ck-surface-recessed px-3 py-1 font-mono text-[11px] ck-text-muted">
                   <Move className="w-3.5 h-3.5" />
-                  <span>Drag · Corner &amp; edge resize</span>
+                  <span>Drag · Bottom-right resize</span>
                 </span>
               </div>
 
@@ -1116,13 +1140,25 @@ export function EditDocumentSection() {
                 </div>
 
                 <div className="flex flex-col gap-2 pt-2 border-t ck-border-hairline">
-                  <label className="inline-flex items-center gap-2 cursor-pointer text-xs ck-text-main">
-                    <input
-                      type="checkbox"
-                      checked={showBorder}
-                      onChange={(e) => setShowBorder(e.target.checked)}
-                      className="rounded border-[var(--ck-border-strong)] accent-[#E5A93B]"
-                    />
+                  <label className="inline-flex items-center gap-2.5 cursor-pointer text-xs ck-text-main select-none">
+                    <span className="relative inline-flex items-center justify-center shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={showBorder}
+                        onChange={(e) => setShowBorder(e.target.checked)}
+                        className="peer sr-only"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className={`w-4 h-4 rounded border flex items-center justify-center transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-[#E5A93B]/60 peer-focus-visible:ring-offset-1 ${
+                          showBorder
+                            ? 'bg-[#E5A93B] border-[#E5A93B] text-[#281900]'
+                            : 'bg-[var(--ck-surface)] border-[var(--ck-border-strong)] text-transparent'
+                        }`}
+                      >
+                        <Check className="w-3 h-3 stroke-[3]" />
+                      </span>
+                    </span>
                     <span>Show border &amp; handle in preview</span>
                   </label>
                   <label className="inline-flex items-center gap-2 cursor-pointer text-xs ck-text-main">
