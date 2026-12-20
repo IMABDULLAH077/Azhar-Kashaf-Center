@@ -1,4 +1,4 @@
-import { FilePenLine, Moon, QrCode, ScanText, ShieldCheck, Sun } from 'lucide-react';
+import { FileImage, FilePenLine, Moon, QrCode, ScanText, ShieldCheck, Sun } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 import { useTheme } from '../lib/theme';
 import { useHomeSection } from '../lib/homeSectionContext';
@@ -7,6 +7,7 @@ import type { HomeSection } from '../lib/homePrefs';
 
 const NAV_SECTIONS: Array<{ id: HomeSection; label: string; icon: typeof QrCode }> = [
   { id: 'generate', label: 'Generate QR', icon: QrCode },
+  { id: 'edit-document', label: 'Edit Document', icon: FileImage },
   { id: 'edit-file', label: 'Edit QR in File', icon: FilePenLine },
   { id: 'extract-data', label: 'Extract Data', icon: ScanText },
 ];
@@ -118,7 +119,7 @@ export function Header() {
           <nav
             aria-label="Mobile service sections"
             role="tablist"
-            className="grid grid-cols-3 gap-1 p-1 rounded-full ck-surface-recessed max-w-lg mx-auto"
+            className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-2xl sm:rounded-full ck-surface-recessed max-w-xl mx-auto"
           >
             {NAV_SECTIONS.map(({ id, label, icon: Icon }) => {
               const active = isHomeRoute && homeSection === id;
