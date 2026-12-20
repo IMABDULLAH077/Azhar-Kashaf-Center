@@ -1,5 +1,4 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -26,9 +25,6 @@ const DocumentQrEditor = lazy(() =>
 const AllFilesDataSection = lazy(() =>
   import('../components/AllFilesDataSection').then((m) => ({ default: m.AllFilesDataSection }))
 );
-const PdfQrPlacementPanel = lazy(() =>
-  import('../components/PdfQrPlacementPanel').then((m) => ({ default: m.PdfQrPlacementPanel }))
-);
 import { QRPreview } from '../components/QRPreview';
 import { TurnstileBox } from '../components/TurnstileBox';
 import {
@@ -39,7 +35,6 @@ import {
   warmupApiConnection,
   type CreatedQrRecord,
 } from '../lib/api';
-import { buildOutputPdfName } from '../lib/documentQrFlow';
 import {
   formatBytes,
   MAX_QR_TEXT_BYTES,
@@ -50,18 +45,8 @@ import {
   type InputTab,
 } from '../lib/fileCheck';
 import {
-  dataUrlToUint8Array,
-  embedQrIntoPdf,
-  formatQrPdfLabel,
-  inspectPdfForEditing,
-  type PdfInspectionResult,
-  type PdfPlacement,
-} from '../lib/pdfEditor';
-import {
-  buildQrPayload,
   evaluateQrContrast,
   generateVerifiedQr,
-  matrixFromQrData,
   QR_ECL_OPTIONS,
   QR_SIZE_OPTIONS,
   type GeneratedQrAssets,
@@ -74,32 +59,6 @@ import {
   saveQrGeneratorPrefs,
 } from '../lib/homePrefs';
 import { useHomeSection } from '../lib/homeSectionContext';
-
-async function loadPdfJs() {
-  const [pdfjsLib, workerMod] = await Promise.all([
-    import('pdfjs-dist'),
-    import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-  ]);
-  pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
-  return pdfjsLib;
-}
-
-function isPdfFile(file: File): boolean {
-  return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-}
-
-function triggerPdfDownload(bytes: Uint8Array, filename: string) {
-  const buf = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(buf).set(bytes);
-  const blobUrl = URL.createObjectURL(new Blob([buf], { type: 'application/pdf' }));
-  const a = document.createElement('a');
-  a.href = blobUrl;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
-}
 
 const TABS: Array<{ id: InputTab; label: string; icon: typeof Link2 }> = [
   { id: 'link', label: 'Link', icon: Link2 },
@@ -150,22 +109,9 @@ export function HomePage() {
   const [deleting, setDeleting] = useState(false);
   const [deletedMessage, setDeletedMessage] = useState<string | null>(null);
 
-  // Local PDF preview & QR placement state (Step 4: Place the QR on your PDF)
-  const [pdfSession, setPdfSession] = useState<{
-    file: File;
-    pdfBytes: Uint8Array;
-    pdfDocument: PDFDocumentProxy;
-    inspection: PdfInspectionResult;
-  } | null>(null);
-  const [pendingAutoPdfFile, setPendingAutoPdfFile] = useState<File | null>(null);
-  const [downloadingPlacedPdf, setDownloadingPlacedPdf] = useState(false);
-  const [pdfDownloadSuccess, setPdfDownloadSuccess] = useState(false);
-  const [pdfDownloadError, setPdfDownloadError] = useState<string | null>(null);
-
   const fileInputRef = useRef<HTMLInputElement>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
   const generateReqIdRef = useRef(0);
-  const pdfPickReqIdRef = useRef(0);
 
   const contrast = useMemo(() => evaluateQrContrast(fgColor, bgColor), [fgColor, bgColor]);
 
@@ -181,27 +127,6 @@ export function HomePage() {
       URL.revokeObjectURL(objUrl);
     };
   }, [selectedFile, activeTab]);
-
-  const clearPdfSession = useCallback(() => {
-    pdfPickReqIdRef.current += 1;
-    setPendingAutoPdfFile(null);
-    setPdfDownloadSuccess(false);
-    setPdfDownloadError(null);
-    setPdfSession((prev) => {
-      if (prev) {
-        prev.pdfDocument.loadingTask.destroy().catch(() => {});
-      }
-      return null;
-    });
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (pdfSession) {
-        pdfSession.pdfDocument.loadingTask.destroy().catch(() => {});
-      }
-    };
-  }, [pdfSession]);
 
   // Persist Section 1 input tab and QR customization settings across reloads
   useEffect(() => {
@@ -245,7 +170,6 @@ export function HomePage() {
       const reqId = ++generateReqIdRef.current;
       setError(null);
       setDeletedMessage(null);
-      setPdfDownloadError(null);
       setRecord(null);
       setGeneratedText(null);
       setAssets(null);
@@ -295,7 +219,6 @@ export function HomePage() {
 
   const handleTabChange = (tab: InputTab) => {
     generateReqIdRef.current += 1;
-    clearPdfSession();
     setActiveTab(tab);
     saveQrGeneratorPrefs({ activeTab: tab, sizePx, ecl, fgColor, bgColor, safeMargin });
     setSelectedFile(null);
@@ -340,7 +263,6 @@ export function HomePage() {
   const handleFilePicked = async (file: File | undefined) => {
     if (!file || activeTab === 'link' || activeTab === 'text') return;
     generateReqIdRef.current += 1;
-    clearPdfSession();
     setRecord(null);
     setGeneratedText(null);
     setAssets(null);
@@ -354,71 +276,9 @@ export function HomePage() {
       return;
     }
 
-    if (activeTab === 'document' && isPdfFile(file)) {
-      const pickId = ++pdfPickReqIdRef.current;
-      let loadedDoc: PDFDocumentProxy | null = null;
-      try {
-        const pdfBytes = new Uint8Array(await file.arrayBuffer());
-        const [inspection, pdfjsLib] = await Promise.all([
-          inspectPdfForEditing(pdfBytes),
-          loadPdfJs(),
-        ]);
-        const loadingTask = pdfjsLib.getDocument({ data: pdfBytes.slice() });
-        loadedDoc = await loadingTask.promise;
-
-        if (pdfPickReqIdRef.current !== pickId) {
-          await loadingTask.destroy().catch(() => {});
-          return;
-        }
-
-        setError(null);
-        setSelectedFile(file);
-        setPdfSession({
-          file,
-          pdfBytes,
-          pdfDocument: loadedDoc,
-          inspection,
-        });
-
-        // Automatically upload & generate QR with no extra button click
-        if (!contrast.isBlocked && (!TURNSTILE_SITE_KEY || turnstileToken)) {
-          setPendingAutoPdfFile(null);
-          void runUploadAndGenerate({
-            mode: 'document',
-            file,
-            token: turnstileToken,
-          });
-        } else {
-          setPendingAutoPdfFile(file);
-        }
-      } catch (err) {
-        if (loadedDoc) {
-          await loadedDoc.loadingTask.destroy().catch(() => {});
-        }
-        setSelectedFile(null);
-        setError(err instanceof Error ? err.message : 'Unable to open PDF.');
-      }
-      return;
-    }
-
     setError(null);
     setSelectedFile(file);
   };
-
-  // Auto-trigger PDF QR generation as soon as Turnstile token arrives (if user picked a PDF while verifying)
-  useEffect(() => {
-    if (!pendingAutoPdfFile) return;
-    if (loading || contrast.isBlocked) return;
-    if (TURNSTILE_SITE_KEY && !turnstileToken) return;
-
-    const targetFile = pendingAutoPdfFile;
-    setPendingAutoPdfFile(null);
-    void runUploadAndGenerate({
-      mode: 'document',
-      file: targetFile,
-      token: turnstileToken,
-    });
-  }, [pendingAutoPdfFile, loading, contrast.isBlocked, turnstileToken, runUploadAndGenerate]);
 
   const canSubmit = useMemo(() => {
     if (loading || contrast.isBlocked) return false;
@@ -432,7 +292,6 @@ export function HomePage() {
     e.preventDefault();
     setError(null);
     setDeletedMessage(null);
-    setPendingAutoPdfFile(null);
 
     if (contrast.isBlocked) {
       setError(contrast.message);
@@ -493,63 +352,6 @@ export function HomePage() {
       file: selectedFile,
       token: turnstileToken,
     });
-  };
-
-  // High-res PNG with quiet margin for PDF preview & embedding
-  const pdfEmbedQrPngDataUrl = useMemo(() => {
-    if (!record || deletedMessage || contrast.isBlocked) return null;
-    if (assets && assets.effectiveMargin && assets.sizePx >= 500) {
-      return assets.pngDataUrl;
-    }
-    try {
-      const highRes = generateVerifiedQr({
-        shortUrl: record.shortUrl,
-        sizePx: 1000,
-        errorCorrection: ecl,
-        fgColor,
-        bgColor,
-        safeMargin: true,
-      });
-      return highRes.pngDataUrl;
-    } catch {
-      return assets?.pngDataUrl ?? null;
-    }
-  }, [record, deletedMessage, contrast.isBlocked, assets, ecl, fgColor, bgColor]);
-
-  const handleDownloadPdfWithQr = async (placements: PdfPlacement[]) => {
-    if (!pdfSession || !pdfEmbedQrPngDataUrl || deletedMessage) return;
-    setPdfDownloadError(null);
-    setPdfDownloadSuccess(false);
-    setDownloadingPlacedPdf(true);
-    try {
-      const qrPngBytes = dataUrlToUint8Array(pdfEmbedQrPngDataUrl);
-      const qrMatrix =
-        assets?.matrix ??
-        (record ? matrixFromQrData(buildQrPayload(record.shortUrl, { errorCorrection: ecl }).qr) : undefined);
-      const labelText = formatQrPdfLabel(pdfSession.file.name);
-      const outputBytes = await embedQrIntoPdf({
-        pdfBytes: pdfSession.pdfBytes,
-        qrPngBytes,
-        qrVector: qrMatrix
-          ? {
-              matrix: qrMatrix,
-              quietZoneModules: 4,
-              fgColor,
-              bgColor,
-            }
-          : undefined,
-        placements,
-        labelText: labelText || undefined,
-      });
-      triggerPdfDownload(outputBytes, buildOutputPdfName(pdfSession.file.name));
-      setPdfDownloadSuccess(true);
-    } catch (err) {
-      setPdfDownloadError(
-        err instanceof Error ? err.message : 'Could not embed QR code into the PDF.'
-      );
-    } finally {
-      setDownloadingPlacedPdf(false);
-    }
   };
 
   const handleDeleteCurrent = async () => {
@@ -819,7 +621,7 @@ export function HomePage() {
                         className={`border-2 border-dashed rounded-2xl p-6 text-center transition cursor-pointer ${
                           dragActive
                             ? 'border-[#D9A441] dark:border-[#E8B94F] bg-[var(--brand-gold-soft)]'
-                            : record && pdfSession
+                            : record && !deletedMessage
                             ? 'border-emerald-500/45 bg-emerald-500/[0.05]'
                             : 'border-[var(--brand-gold-border)] hover:border-[#D9A441] dark:hover:border-[#E8B94F] bg-[var(--ck-surface-2)]/70 hover:bg-[var(--ck-surface-2)]'
                         }`}
@@ -856,8 +658,6 @@ export function HomePage() {
                                     ? 'Uploaded'
                                     : loading
                                     ? `Uploading (${progress}%)...`
-                                    : pendingAutoPdfFile
-                                    ? 'Waiting for security check...'
                                     : 'Ready to upload'}
                                 </div>
                               </div>
@@ -867,7 +667,6 @@ export function HomePage() {
                               onClick={(e) => {
                                 e.stopPropagation();
                                 generateReqIdRef.current += 1;
-                                clearPdfSession();
                                 setSelectedFile(null);
                                 setRecord(null);
                                 setAssets(null);
@@ -1183,13 +982,6 @@ export function HomePage() {
                   <TurnstileBox onToken={setTurnstileToken} resetTrigger={turnstileResetKey} />
                 </div>
 
-                {pendingAutoPdfFile && TURNSTILE_SITE_KEY && !turnstileToken && (
-                  <div className="text-xs ck-gold-tint rounded-xl px-3.5 py-2.5">
-                    Complete the security verification above — your QR code and PDF editor will open
-                    automatically.
-                  </div>
-                )}
-
                 {/* Upload Progress Bar */}
                 {loading && activeTab !== 'link' && activeTab !== 'text' && (
                   <div className="space-y-1.5">
@@ -1244,39 +1036,6 @@ export function HomePage() {
                 />
               </div>
             </div>
-
-            {/* Step 4: Place the QR on your PDF (opens automatically when a PDF is uploaded) */}
-            {pdfSession && !deletedMessage && (
-              <div className="mt-6">
-                <Suspense
-                  fallback={
-                    <div className="ck-card p-6 text-center text-xs ck-text-muted">
-                      Opening PDF preview...
-                    </div>
-                  }
-                >
-                  <PdfQrPlacementPanel
-                    pdfDocument={pdfSession.pdfDocument}
-                    inspection={pdfSession.inspection}
-                    qrPngDataUrl={pdfEmbedQrPngDataUrl}
-                    qrModuleCount={assets?.moduleCount ?? 33}
-                    safeMargin={true}
-                    documentName={`Place the QR on your PDF — ${pdfSession.file.name}`}
-                    sourceFileName={pdfSession.file.name}
-                    stepNumber={4}
-                    isGeneratingQr={loading || Boolean(pendingAutoPdfFile)}
-                    downloading={downloadingPlacedPdf}
-                    downloadSuccess={pdfDownloadSuccess}
-                    downloadError={pdfDownloadError}
-                    onDownloadPdfWithQr={handleDownloadPdfWithQr}
-                    originalRecord={record}
-                    deletingOriginal={deleting}
-                    deletedMessage={deletedMessage}
-                    onDeleteOriginal={handleDeleteCurrent}
-                  />
-                </Suspense>
-              </div>
-            )}
           </section>
         </>
       ) : homeSection === 'edit-file' ? (
