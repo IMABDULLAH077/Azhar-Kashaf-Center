@@ -291,7 +291,88 @@ async function deleteSingleCleanupItem(params: {
     );
   }
   await db.batch(stmts);
+
+  // If this file belonged to any active bundle, remove those bundles and their sibling files too
+  await cascadeRemoveBundlesForFile({ env, fileId: item.id, reason, trigger, originUrl, now });
+
   return { deleted: true, freedBytes: freed };
+}
+
+/**
+ * When a file belonging to a multi-file bundle is removed by retention/FIFO rotation,
+ * mark its parent bundle removed and clean up any remaining active sibling files so
+ * no orphaned files or half-broken bundle pages remain.
+ */
+async function cascadeRemoveBundlesForFile(params: {
+  env: Env;
+  fileId: string;
+  reason: string;
+  trigger: 'upload' | 'daily' | 'manual';
+  originUrl?: string;
+  now: number;
+}): Promise<void> {
+  const { env, fileId, reason, trigger, originUrl, now } = params;
+  const db = env.DB;
+
+  const affected = await db
+    .prepare(
+      `SELECT DISTINCT b.id
+       FROM bundles b
+       INNER JOIN bundle_items bi ON bi.bundle_id = b.id
+       WHERE bi.file_id = ? AND b.status = 'active'`
+    )
+    .bind(fileId)
+    .all<{ id: string }>()
+    .catch(() => ({ results: [] as Array<{ id: string }> }));
+
+  for (const bundle of affected.results ?? []) {
+    await db
+      .prepare("UPDATE bundles SET status = 'removed', removed_reason = ? WHERE id = ? AND status = 'active'")
+      .bind(reason, bundle.id)
+      .run()
+      .catch(() => {});
+
+    const siblings = await db
+      .prepare(
+        `SELECT lf.id, lf.original_name, lf.r2_key, lf.size_bytes, lf.created_at
+         FROM bundle_items bi
+         INNER JOIN links_files lf ON lf.id = bi.file_id
+         WHERE bi.bundle_id = ? AND lf.status = 'active' AND lf.id != ?`
+      )
+      .bind(bundle.id, fileId)
+      .all<CleanupCandidateRow>()
+      .catch(() => ({ results: [] as CleanupCandidateRow[] }));
+
+    for (const sib of siblings.results ?? []) {
+      if (sib.r2_key) {
+        await env.FILES.delete(sib.r2_key).catch(() => {});
+      }
+      await purgeShortLinkCache(originUrl, sib.id);
+      const upd = await db
+        .prepare("UPDATE links_files SET status = 'removed', removed_reason = ? WHERE id = ? AND status = 'active'")
+        .bind(`bundle_${reason}`, sib.id)
+        .run()
+        .catch(() => ({ meta: { changes: 0 } }));
+      if (upd.meta.changes) {
+        const sibFreed = Math.max(0, sib.size_bytes);
+        const batch: D1PreparedStatement[] = [
+          db
+            .prepare(
+              `INSERT INTO cleanup_file_log
+               (run_time, file_id, original_name, size_bytes, file_created_at, reason, trigger, status, error_message)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'deleted', NULL)`
+            )
+            .bind(now, sib.id, sib.original_name, sibFreed, sib.created_at, `bundle_${reason}`, trigger),
+        ];
+        if (sibFreed > 0) {
+          batch.push(
+            db.prepare('UPDATE storage_stats SET total_bytes = MAX(0, total_bytes - ?) WHERE id = 1').bind(sibFreed)
+          );
+        }
+        await db.batch(batch).catch(() => {});
+      }
+    }
+  }
 }
 
 /**

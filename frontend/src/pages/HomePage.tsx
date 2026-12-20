@@ -4,11 +4,14 @@ import {
   CheckCircle2,
   ClipboardPaste,
   FileText,
+  GripVertical,
   Image as ImageIcon,
   Info,
+  Layers,
   Link2,
   Lock,
   Palette,
+  Plus,
   QrCode,
   RotateCcw,
   ShieldCheck,
@@ -30,6 +33,7 @@ const AllFilesDataSection = lazy(() =>
 );
 import { QRPreview } from '../components/QRPreview';
 import {
+  createFileBundle,
   createShortLink,
   deleteUploadedItem,
   uploadFileWithProgress,
@@ -39,7 +43,10 @@ import {
 import {
   formatBytes,
   MAX_QR_TEXT_BYTES,
+  OVERALL_UPLOAD_RULES,
+  reorderListItems,
   UPLOAD_RULES,
+  validateOverallFilesAddition,
   validateSelectedFile,
   validateTextInput,
   validateUrlInput,
@@ -62,11 +69,19 @@ import {
 import { useHomeSection } from '../lib/homeSectionContext';
 
 const TABS: Array<{ id: InputTab; label: string; icon: typeof Link2 }> = [
+  { id: 'overall', label: 'Overall', icon: Layers },
   { id: 'link', label: 'Link', icon: Link2 },
   { id: 'image', label: 'Image', icon: ImageIcon },
   { id: 'document', label: 'Document', icon: FileText },
   { id: 'text', label: 'Text', icon: Type },
 ];
+
+interface OverallQueuedFile {
+  id: string;
+  file: File;
+  category: 'image' | 'document';
+  previewUrl: string | null;
+}
 
 const RECENT_STORAGE_KEY = 'cac_recent_uploads';
 
@@ -90,6 +105,10 @@ export function HomePage() {
   const [textInput, setTextInput] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [selectedImagePreviewUrl, setSelectedImagePreviewUrl] = useState<string | null>(null);
+  const [overallFiles, setOverallFiles] = useState<OverallQueuedFile[]>([]);
+  const [overallNotice, setOverallNotice] = useState<string | null>(null);
+  const [draggedOverallIndex, setDraggedOverallIndex] = useState<number | null>(null);
+  const [dragOverOverallIndex, setDragOverOverallIndex] = useState<number | null>(null);
   const [dragActive, setDragActive] = useState(false);
 
   const [sizePx, setSizePx] = useState<QrSizeOption>(initialQrPrefs.sizePx);
@@ -108,8 +127,21 @@ export function HomePage() {
   const [deletedMessage, setDeletedMessage] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const overallInputRef = useRef<HTMLInputElement>(null);
+  const overallFilesRef = useRef<OverallQueuedFile[]>([]);
   const urlInputRef = useRef<HTMLInputElement>(null);
   const generateReqIdRef = useRef(0);
+
+  overallFilesRef.current = overallFiles;
+
+  // Revoke any remaining Overall thumbnail object URLs on unmount
+  useEffect(() => {
+    return () => {
+      for (const item of overallFilesRef.current) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+    };
+  }, []);
 
   const contrast = useMemo(() => evaluateQrContrast(fgColor, bgColor), [fgColor, bgColor]);
 
@@ -211,6 +243,128 @@ export function HomePage() {
     [sizePx, ecl, fgColor, bgColor, safeMargin]
   );
 
+  const handleOverallFilesPicked = (incomingList: FileList | File[] | null) => {
+    if (!incomingList || incomingList.length === 0) return;
+    setRecord(null);
+    setGeneratedText(null);
+    setAssets(null);
+    setDeletedMessage(null);
+    setOverallNotice(null);
+
+    const { accepted, errors } = validateOverallFilesAddition(
+      overallFiles.map((item) => ({ name: item.file.name, size: item.file.size })),
+      Array.from(incomingList)
+    );
+
+    if (accepted.length > 0) {
+      const additions: OverallQueuedFile[] = accepted.map(({ file, category }) => ({
+        id: `ov-${crypto.randomUUID()}`,
+        file,
+        category,
+        previewUrl: category === 'image' ? URL.createObjectURL(file) : null,
+      }));
+      setOverallFiles((prev) => [...prev, ...additions]);
+    }
+
+    if (errors.length > 0) {
+      setError(errors.join(' '));
+    } else {
+      setError(null);
+    }
+  };
+
+  const handleRemoveOverallFile = (id: string) => {
+    setOverallFiles((prev) => {
+      const target = prev.find((f) => f.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((f) => f.id !== id);
+    });
+    setRecord(null);
+    setAssets(null);
+    setDeletedMessage(null);
+    setError(null);
+  };
+
+  const overallTotalBytes = useMemo(
+    () => overallFiles.reduce((sum, item) => sum + item.file.size, 0),
+    [overallFiles]
+  );
+
+  const runOverallUploadAndGenerate = useCallback(async () => {
+    if (overallFiles.length === 0) {
+      setError('Please add at least 1 image or document file.');
+      return;
+    }
+    const reqId = ++generateReqIdRef.current;
+    setError(null);
+    setOverallNotice(null);
+    setDeletedMessage(null);
+    setRecord(null);
+    setGeneratedText(null);
+    setAssets(null);
+    setLoading(true);
+    setProgress(0);
+
+    try {
+      const totalBytes = Math.max(
+        1,
+        overallFiles.reduce((sum, item) => sum + Math.max(1, item.file.size), 0)
+      );
+      let completedBytes = 0;
+      const uploadedIds: string[] = [];
+
+      for (const item of overallFiles) {
+        if (generateReqIdRef.current !== reqId) return;
+        const itemWeight = Math.max(1, item.file.size);
+        const created = await uploadFileWithProgress({
+          file: item.file,
+          category: item.category,
+          onProgress: (pct) => {
+            if (generateReqIdRef.current !== reqId) return;
+            const overallPct = Math.min(
+              94,
+              Math.round(((completedBytes + (pct / 100) * itemWeight) / totalBytes) * 94)
+            );
+            setProgress(overallPct);
+          },
+        });
+        completedBytes += itemWeight;
+        uploadedIds.push(created.id);
+      }
+
+      if (generateReqIdRef.current !== reqId) return;
+      setProgress(96);
+
+      const bundleRecord = await createFileBundle(uploadedIds);
+      if (generateReqIdRef.current !== reqId) return;
+      setProgress(100);
+
+      const qr = generateVerifiedQr({
+        shortUrl: bundleRecord.shortUrl,
+        sizePx,
+        errorCorrection: ecl,
+        fgColor,
+        bgColor,
+        safeMargin,
+      });
+
+      setRecord(bundleRecord);
+      setAssets(qr);
+      saveRecentRecord(bundleRecord);
+    } catch (err) {
+      if (generateReqIdRef.current !== reqId) return;
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Something went wrong while creating your multi-file QR bundle.'
+      );
+    } finally {
+      if (generateReqIdRef.current === reqId) {
+        setLoading(false);
+      }
+    }
+  }, [overallFiles, sizePx, ecl, fgColor, bgColor, safeMargin]);
+
   const handleTabChange = (tab: InputTab) => {
     generateReqIdRef.current += 1;
     setActiveTab(tab);
@@ -222,9 +376,13 @@ export function HomePage() {
     setDeletedMessage(null);
     setLoading(false);
     setError(null);
+    setOverallNotice(null);
     setPasteNotice(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
+    }
+    if (overallInputRef.current) {
+      overallInputRef.current.value = '';
     }
   };
 
@@ -255,7 +413,7 @@ export function HomePage() {
   };
 
   const handleFilePicked = async (file: File | undefined) => {
-    if (!file || activeTab === 'link' || activeTab === 'text') return;
+    if (!file || activeTab === 'link' || activeTab === 'text' || activeTab === 'overall') return;
     generateReqIdRef.current += 1;
     setRecord(null);
     setGeneratedText(null);
@@ -276,10 +434,11 @@ export function HomePage() {
 
   const canSubmit = useMemo(() => {
     if (loading || contrast.isBlocked) return false;
+    if (activeTab === 'overall') return overallFiles.length > 0;
     if (activeTab === 'text') return textInput.trim().length > 0;
     if (activeTab === 'link') return urlInput.trim().length > 0;
     return selectedFile !== null;
-  }, [loading, contrast.isBlocked, activeTab, urlInput, textInput, selectedFile]);
+  }, [loading, contrast.isBlocked, activeTab, overallFiles.length, urlInput, textInput, selectedFile]);
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -288,6 +447,11 @@ export function HomePage() {
 
     if (contrast.isBlocked) {
       setError(contrast.message);
+      return;
+    }
+
+    if (activeTab === 'overall') {
+      await runOverallUploadAndGenerate();
       return;
     }
 
@@ -345,8 +509,12 @@ export function HomePage() {
     if (!record) return;
     setDeleting(true);
     try {
-      await deleteUploadedItem(record.id, record.deleteToken);
-      setDeletedMessage('Item deleted permanently. Scanning this QR will no longer open the content.');
+      await deleteUploadedItem(record.id, record.deleteToken, record.type);
+      setDeletedMessage(
+        record.type === 'bundle'
+          ? 'Bundle and all its files deleted permanently. Scanning this QR will show an expired link page.'
+          : 'Item deleted permanently. Scanning this QR will no longer open the content.'
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Delete failed.');
     } finally {
@@ -355,14 +523,18 @@ export function HomePage() {
   };
 
   const step1Heading =
-    activeTab === 'link'
+    activeTab === 'overall'
+      ? 'Upload your files'
+      : activeTab === 'link'
       ? 'Paste your link'
       : activeTab === 'text'
       ? 'Input text'
       : `Upload your ${UPLOAD_RULES[activeTab].label.toLowerCase()}`;
 
   const step1Meta =
-    activeTab === 'link'
+    activeTab === 'overall'
+      ? `${overallFiles.length} of ${OVERALL_UPLOAD_RULES.maxFiles} files · Max ${OVERALL_UPLOAD_RULES.maxTotalLabel} total`
+      : activeTab === 'link'
       ? 'HTTPS / HTTP URL'
       : activeTab === 'text'
       ? 'Client-Side Offline'
@@ -436,8 +608,8 @@ export function HomePage() {
                 onSubmit={handleGenerate}
                 className="lg:col-span-7 ck-card p-5 sm:p-6 space-y-6"
               >
-                {/* 4 Input Sub-Tabs */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1.5 rounded-xl ck-surface-recessed">
+                {/* 5 Input Sub-Tabs */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 p-1.5 rounded-xl ck-surface-recessed">
                   {TABS.map(({ id, label, icon: Icon }) => {
                     const active = activeTab === id;
                     return (
@@ -498,7 +670,164 @@ export function HomePage() {
                     )}
                   </div>
 
-                  {activeTab === 'link' ? (
+                  {activeTab === 'overall' ? (
+                    <div className="space-y-3">
+                      <input
+                        ref={overallInputRef}
+                        type="file"
+                        accept={OVERALL_UPLOAD_RULES.accept}
+                        multiple
+                        onChange={(e) => {
+                          const picked = e.target.files ? Array.from(e.target.files) : [];
+                          e.target.value = '';
+                          handleOverallFilesPicked(picked);
+                        }}
+                        className="hidden"
+                      />
+
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => overallInputRef.current?.click()}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            overallInputRef.current?.click();
+                          }
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setDragActive(true);
+                        }}
+                        onDragLeave={() => setDragActive(false)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          setDragActive(false);
+                          handleOverallFilesPicked(e.dataTransfer.files);
+                        }}
+                        className={`border-2 border-dashed rounded-2xl p-6 text-center transition cursor-pointer ${
+                          dragActive
+                            ? 'border-[#D9A441] dark:border-[#E8B94F] bg-[var(--brand-gold-soft)]'
+                            : record && !deletedMessage
+                            ? 'border-emerald-500/45 bg-emerald-500/[0.05]'
+                            : 'border-[var(--brand-gold-border)] hover:border-[#D9A441] dark:hover:border-[#E8B94F] bg-[var(--ck-surface-2)]/70 hover:bg-[var(--ck-surface-2)]'
+                        }`}
+                      >
+                        <div className="space-y-2 py-1">
+                          <div className="w-12 h-12 rounded-2xl ck-gold-tint flex items-center justify-center mx-auto">
+                            <Upload className="w-5 h-5" />
+                          </div>
+                          <div className="font-display text-sm font-bold ck-text-main">
+                            Drop images or documents here or click to browse
+                          </div>
+                          <div className="text-xs ck-text-muted">
+                            1–{OVERALL_UPLOAD_RULES.maxFiles} mixed files · Max{' '}
+                            {OVERALL_UPLOAD_RULES.maxTotalLabel} total · PNG, JPG, WEBP, PDF, DOC,
+                            DOCX, XLS, XLSX, PPT, PPTX
+                          </div>
+                        </div>
+                      </div>
+
+                      {overallFiles.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-mono font-semibold ck-text-main">
+                              {overallFiles.length} of {OVERALL_UPLOAD_RULES.maxFiles} files ·{' '}
+                              <span className="ck-text-muted">
+                                {formatBytes(overallTotalBytes)} / {OVERALL_UPLOAD_RULES.maxTotalLabel} total
+                              </span>
+                            </span>
+                            {overallFiles.length < OVERALL_UPLOAD_RULES.maxFiles && (
+                              <button
+                                type="button"
+                                onClick={() => overallInputRef.current?.click()}
+                                className="inline-flex items-center gap-1 font-semibold ck-gold-text hover:underline cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Add more</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <ul className="space-y-1.5" aria-label="Selected bundle files">
+                            {overallFiles.map((item, idx) => (
+                              <li
+                                key={item.id}
+                                draggable
+                                onDragStart={() => setDraggedOverallIndex(idx)}
+                                onDragOver={(e) => {
+                                  e.preventDefault();
+                                  setDragOverOverallIndex(idx);
+                                }}
+                                onDragLeave={() => setDragOverOverallIndex(null)}
+                                onDrop={(e) => {
+                                  e.preventDefault();
+                                  if (draggedOverallIndex !== null && draggedOverallIndex !== idx) {
+                                    setOverallFiles((prev) =>
+                                      reorderListItems(prev, draggedOverallIndex, idx)
+                                    );
+                                  }
+                                  setDraggedOverallIndex(null);
+                                  setDragOverOverallIndex(null);
+                                }}
+                                onDragEnd={() => {
+                                  setDraggedOverallIndex(null);
+                                  setDragOverOverallIndex(null);
+                                }}
+                                className={`flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2 bg-[var(--ck-surface)] transition ${
+                                  dragOverOverallIndex === idx
+                                    ? 'border-[#D9A441] dark:border-[#E8B94F] bg-[var(--brand-gold-soft)]'
+                                    : 'ck-border-hairline'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <GripVertical
+                                    className="w-4 h-4 ck-text-muted shrink-0 cursor-grab active:cursor-grabbing"
+                                    aria-hidden="true"
+                                  />
+                                  {item.previewUrl ? (
+                                    <img
+                                      src={item.previewUrl}
+                                      alt={item.file.name}
+                                      className="w-10 h-10 rounded-lg object-cover border ck-border-hairline shrink-0"
+                                    />
+                                  ) : (
+                                    <div className="w-10 h-10 rounded-lg ck-gold-tint flex items-center justify-center shrink-0">
+                                      <FileText className="w-4 h-4" />
+                                    </div>
+                                  )}
+                                  <div className="min-w-0">
+                                    <div className="text-xs sm:text-sm font-semibold ck-text-main truncate">
+                                      {item.file.name}
+                                    </div>
+                                    <div className="text-[11px] font-mono ck-text-muted">
+                                      {formatBytes(item.file.size)} ·{' '}
+                                      {item.category === 'image' ? 'Image' : 'Document'}
+                                    </div>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveOverallFile(item.id)}
+                                  aria-label={`Remove ${item.file.name}`}
+                                  className="p-1.5 rounded-full ck-text-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition shrink-0 cursor-pointer"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                          <p className="text-[11px] ck-text-muted">
+                            Drag rows to reorder how files appear when scanned.
+                          </p>
+                        </div>
+                      )}
+
+                      {overallNotice && (
+                        <p className="text-xs ck-gold-text font-medium">{overallNotice}</p>
+                      )}
+                    </div>
+                  ) : activeTab === 'link' ? (
                     <div className="space-y-2">
                       <div className="relative flex items-center">
                         <Link2 className="w-4 h-4 ck-text-muted absolute left-3.5 pointer-events-none" />

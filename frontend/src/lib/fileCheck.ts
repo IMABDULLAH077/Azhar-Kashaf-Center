@@ -1,6 +1,6 @@
 export type UploadCategory = 'image' | 'document' | 'video';
-export type RecordType = 'link' | UploadCategory;
-export type InputTab = 'link' | 'image' | 'document' | 'text';
+export type RecordType = 'link' | 'bundle' | UploadCategory;
+export type InputTab = 'overall' | 'link' | 'image' | 'document' | 'text';
 
 export interface UploadRule {
   label: string;
@@ -220,4 +220,111 @@ export function validateExtractFile(
     };
   }
   return { ok: true, ext };
+}
+
+// ---------------------------------------------------------------------------
+// Overall Multi-File Bundle Upload Rules (1–5 mixed images + documents)
+// ---------------------------------------------------------------------------
+
+export const OVERALL_UPLOAD_RULES = {
+  maxFiles: 5,
+  maxTotalBytes: 25 * 1024 * 1024, // 25 MB total across all files
+  maxTotalLabel: '25 MB',
+  imageExtensions: ['png', 'jpg', 'jpeg', 'webp'] as readonly string[],
+  documentExtensions: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'] as readonly string[],
+  accept:
+    '.png,.jpg,.jpeg,.webp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,image/png,image/jpeg,image/webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation',
+} as const;
+
+export function classifyOverallFile(file: { name: string }): 'image' | 'document' | null {
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  if (!ext || ext === 'svg') return null;
+  if (OVERALL_UPLOAD_RULES.imageExtensions.includes(ext)) return 'image';
+  if (OVERALL_UPLOAD_RULES.documentExtensions.includes(ext)) return 'document';
+  return null;
+}
+
+export function isDuplicateOverallFile(
+  a: { name: string; size: number },
+  b: { name: string; size: number }
+): boolean {
+  return a.name.trim().toLowerCase() === b.name.trim().toLowerCase() && a.size === b.size;
+}
+
+export function validateOverallFilesAddition(
+  existing: Array<{ name: string; size: number }>,
+  incoming: File[]
+): {
+  accepted: Array<{ file: File; category: 'image' | 'document' }>;
+  errors: string[];
+} {
+  const accepted: Array<{ file: File; category: 'image' | 'document' }> = [];
+  const errors: string[] = [];
+
+  let currentCount = existing.length;
+  let currentBytes = existing.reduce((sum, f) => sum + Math.max(0, f.size), 0);
+  const seen = [...existing];
+
+  for (const file of incoming) {
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+    if (ext === 'svg') {
+      errors.push(`"${file.name}": SVG images are not allowed for security reasons.`);
+      continue;
+    }
+    const category = classifyOverallFile(file);
+    if (!category) {
+      errors.push(
+        `"${file.name}": Unsupported file type. Allowed: PNG, JPG, WEBP, PDF, DOC, DOCX, XLS, XLSX, PPT, PPTX.`
+      );
+      continue;
+    }
+    if (file.size <= 0) {
+      errors.push(`"${file.name}": Selected file is empty.`);
+      continue;
+    }
+    const perFileMax = UPLOAD_RULES[category].maxBytes;
+    if (file.size > perFileMax) {
+      errors.push(
+        `"${file.name}": Exceeds the ${UPLOAD_RULES[category].maxLabel} limit for ${category}s.`
+      );
+      continue;
+    }
+    if (seen.some((s) => isDuplicateOverallFile(s, file))) {
+      errors.push(`"${file.name}": Duplicate file already added.`);
+      continue;
+    }
+    if (currentCount >= OVERALL_UPLOAD_RULES.maxFiles) {
+      errors.push(`Maximum ${OVERALL_UPLOAD_RULES.maxFiles} files allowed per QR code.`);
+      continue;
+    }
+    if (currentBytes + file.size > OVERALL_UPLOAD_RULES.maxTotalBytes) {
+      errors.push(
+        `"${file.name}": Adding this file exceeds the ${OVERALL_UPLOAD_RULES.maxTotalLabel} total bundle limit.`
+      );
+      continue;
+    }
+
+    accepted.push({ file, category });
+    seen.push({ name: file.name, size: file.size });
+    currentCount += 1;
+    currentBytes += file.size;
+  }
+
+  return { accepted, errors };
+}
+
+export function reorderListItems<T>(items: T[], fromIndex: number, toIndex: number): T[] {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= items.length ||
+    toIndex >= items.length ||
+    fromIndex === toIndex
+  ) {
+    return items;
+  }
+  const next = items.slice();
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
 }

@@ -1,5 +1,5 @@
 import { Hono, type Context } from 'hono';
-import type { Env, ItemType, LinkFileRow } from '../types';
+import type { BundleRow, Env, ItemType, LinkFileRow } from '../types';
 import {
   constantTimeEqualStr,
   DEFAULT_SHORT_ID_LENGTH,
@@ -32,6 +32,10 @@ import {
 import { recordDailyStorageSnapshot, recordItemAccess } from '../services/analytics';
 import { renderStatusHtml } from '../views/statusPages';
 import { renderOfficeViewerHtml, type OfficeExtension } from '../views/officeViewer';
+import { renderBundlePageHtml } from '../views/bundlePage';
+
+const BUNDLE_MAX_FILES = 5;
+const BUNDLE_MAX_TOTAL_BYTES = 25 * 1024 * 1024; // 25 MB total per bundle
 
 const HOUR_MS = 60 * 60 * 1000;
 const RESERVATION_TTL_MS = 15 * 60 * 1000;
@@ -1690,6 +1694,401 @@ export function createPublicRoutes() {
 
   for (const prefix of ['f', 'F', 'p', 'P']) {
     app.delete(`/api/${prefix}/:id`, handleSelfDelete);
+  }
+
+  // 4b. Multi-file Bundle Creation ("Overall" QR tab)
+  app.post('/api/bundles', async (c) => {
+    const ip = getClientIp(c.req.raw);
+    const rate = await checkRateLimit({
+      db: c.env.DB,
+      key: `bundle:${ip}`,
+      limit: 20,
+      windowMs: HOUR_MS,
+    });
+    if (!rate.allowed) {
+      return c.json(
+        { error: 'Too many bundle requests. Please wait and try again later.' },
+        429
+      );
+    }
+
+    let body: { fileIds?: unknown };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON request body.' }, 400);
+    }
+
+    if (!Array.isArray(body.fileIds)) {
+      return c.json({ error: 'fileIds must be an array.' }, 400);
+    }
+
+    const cleanedIds: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of body.fileIds) {
+      if (typeof raw !== 'string') {
+        return c.json({ error: 'Each fileId must be a string.' }, 400);
+      }
+      const id = raw.trim();
+      if (!/^[A-Za-z0-9_-]{4,24}$/.test(id)) {
+        return c.json({ error: 'Invalid file ID format.' }, 400);
+      }
+      const upper = id.toUpperCase();
+      if (seen.has(upper)) {
+        return c.json({ error: 'Duplicate file IDs are not allowed in a bundle.' }, 400);
+      }
+      seen.add(upper);
+      cleanedIds.push(id);
+    }
+
+    if (cleanedIds.length < 1) {
+      return c.json({ error: 'Please upload at least 1 file for the bundle.' }, 400);
+    }
+    if (cleanedIds.length > BUNDLE_MAX_FILES) {
+      return c.json({ error: `A bundle can contain at most ${BUNDLE_MAX_FILES} files.` }, 400);
+    }
+
+    // Load and validate every referenced file from D1 (must be active image/document)
+    const placeholders = cleanedIds.map(() => '?').join(', ');
+    const queryRes = await c.env.DB
+      .prepare(
+        `SELECT id, type, original_name, mime_type, size_bytes, status
+         FROM links_files
+         WHERE id IN (${placeholders})`
+      )
+      .bind(...cleanedIds)
+      .all<Pick<LinkFileRow, 'id' | 'type' | 'original_name' | 'mime_type' | 'size_bytes' | 'status'>>();
+
+    const rowMap = new Map<string, Pick<LinkFileRow, 'id' | 'type' | 'original_name' | 'mime_type' | 'size_bytes' | 'status'>>();
+    for (const row of queryRes.results ?? []) {
+      rowMap.set(row.id.toUpperCase(), row);
+    }
+
+    const orderedRows: Array<Pick<LinkFileRow, 'id' | 'type' | 'original_name' | 'mime_type' | 'size_bytes' | 'status'>> = [];
+    let totalBytes = 0;
+
+    for (const id of cleanedIds) {
+      const row = rowMap.get(id.toUpperCase());
+      if (!row || row.status !== 'active') {
+        return c.json({ error: 'One or more uploaded files are missing or no longer active.' }, 400);
+      }
+      if (row.type !== 'image' && row.type !== 'document') {
+        return c.json({ error: 'Bundles only support image and document files.' }, 400);
+      }
+      totalBytes += Math.max(0, row.size_bytes);
+      orderedRows.push(row);
+    }
+
+    if (totalBytes > BUNDLE_MAX_TOTAL_BYTES) {
+      return c.json({ error: 'Bundle exceeds the 25 MB total size limit.' }, 413);
+    }
+
+    // Generate unguessable random bundle ID (12 chars) and delete token
+    let bundleId = '';
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidate = generateShortId(12);
+      const exists = await c.env.DB
+        .prepare('SELECT id FROM bundles WHERE id = ?')
+        .bind(candidate)
+        .first<{ id: string }>();
+      if (!exists) {
+        bundleId = candidate;
+        break;
+      }
+    }
+    if (!bundleId) {
+      return c.json({ error: 'Could not allocate a unique bundle ID. Please retry.' }, 500);
+    }
+
+    const deleteToken = generateRandomToken(24);
+    const deleteTokenHash = await sha256Hex(deleteToken);
+    const now = Date.now();
+
+    const stmts: D1PreparedStatement[] = [
+      c.env.DB
+        .prepare(
+          `INSERT INTO bundles (id, delete_token_hash, file_count, total_bytes, created_at, status)
+           VALUES (?, ?, ?, ?, ?, 'active')`
+        )
+        .bind(bundleId, deleteTokenHash, orderedRows.length, totalBytes, now),
+    ];
+
+    orderedRows.forEach((row, idx) => {
+      stmts.push(
+        c.env.DB
+          .prepare(
+            `INSERT INTO bundle_items (bundle_id, file_id, sort_order)
+             VALUES (?, ?, ?)`
+          )
+          .bind(bundleId, row.id, idx)
+      );
+    });
+
+    await c.env.DB.batch(stmts);
+
+    const origin = new URL(c.req.url).origin;
+    const shortUrl = `${origin}/b/${bundleId}`;
+
+    return c.json(
+      {
+        id: bundleId,
+        type: 'bundle' as const,
+        shortUrl,
+        deleteToken,
+        fileCount: orderedRows.length,
+        sizeBytes: totalBytes,
+        createdAt: now,
+      },
+      201
+    );
+  });
+
+  // Serve Shared Files bundle page
+  const handleServeBundle = async (c: Context<{ Bindings: Env }>) => {
+    const rawId = (c.req.param('id') ?? '').trim();
+    if (!/^[A-Za-z0-9_-]{6,24}$/.test(rawId)) {
+      return c.html(
+        renderStatusHtml({
+          title: 'Link Expired',
+          heading: 'This link has expired',
+          message: 'This shared bundle link is invalid or is no longer available.',
+          appName: c.env.APP_NAME,
+          homeUrl: c.env.FRONTEND_URL,
+        }),
+        404
+      );
+    }
+
+    const bundle = await c.env.DB
+      .prepare('SELECT * FROM bundles WHERE id = ? COLLATE NOCASE')
+      .bind(rawId)
+      .first<BundleRow>();
+
+    if (!bundle || bundle.status !== 'active') {
+      return c.html(
+        renderStatusHtml({
+          title: 'Link Expired',
+          heading: 'This link has expired',
+          message:
+            bundle?.status === 'blocked'
+              ? 'This shared bundle has been disabled.'
+              : 'This shared bundle has expired or was removed to free up storage.',
+          appName: c.env.APP_NAME,
+          homeUrl: c.env.FRONTEND_URL,
+        }),
+        410
+      );
+    }
+
+    const itemsRes = await c.env.DB
+      .prepare(
+        `SELECT lf.id, lf.type, lf.original_name, lf.mime_type, lf.size_bytes, lf.status
+         FROM bundle_items bi
+         INNER JOIN links_files lf ON lf.id = bi.file_id
+         WHERE bi.bundle_id = ?
+         ORDER BY bi.sort_order ASC`
+      )
+      .bind(bundle.id)
+      .all<Pick<LinkFileRow, 'id' | 'type' | 'original_name' | 'mime_type' | 'size_bytes' | 'status'>>();
+
+    const activeFiles = (itemsRes.results ?? [])
+      .filter((f) => f.status === 'active' && (f.type === 'image' || f.type === 'document'))
+      .map((f) => ({
+        id: f.id,
+        originalName: f.original_name ?? 'file',
+        mimeType: f.mime_type ?? 'application/octet-stream',
+        sizeBytes: f.size_bytes,
+        type: f.type as 'image' | 'document',
+      }));
+
+    if (activeFiles.length === 0) {
+      return c.html(
+        renderStatusHtml({
+          title: 'Link Expired',
+          heading: 'This link has expired',
+          message: 'All files in this bundle have been removed or expired.',
+          appName: c.env.APP_NAME,
+          homeUrl: c.env.FRONTEND_URL,
+        }),
+        410
+      );
+    }
+
+    const totalBytes = activeFiles.reduce((sum, f) => sum + Math.max(0, f.sizeBytes), 0);
+    const html = renderBundlePageHtml({
+      bundleId: bundle.id,
+      files: activeFiles,
+      totalBytes,
+      createdAt: bundle.created_at,
+      appName: c.env.APP_NAME,
+      homeUrl: c.env.FRONTEND_URL,
+    });
+
+    const headers = new Headers({
+      'Content-Type': 'text/html; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy':
+        "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+    });
+    return new Response(html, { status: 200, headers });
+  };
+
+  // Serve individual file belonging to an active bundle
+  const handleServeBundleFile = async (c: Context<{ Bindings: Env }>) => {
+    const rawBundleId = (c.req.param('id') ?? '').trim();
+    const rawFileId = (c.req.param('fileId') ?? '').trim();
+    if (!/^[A-Za-z0-9_-]{6,24}$/.test(rawBundleId) || !/^[A-Za-z0-9_-]{4,24}$/.test(rawFileId)) {
+      return c.json({ error: 'File not found.' }, 404);
+    }
+
+    const row = await c.env.DB
+      .prepare(
+        `SELECT lf.*
+         FROM bundle_items bi
+         INNER JOIN bundles b ON b.id = bi.bundle_id
+         INNER JOIN links_files lf ON lf.id = bi.file_id
+         WHERE b.id = ? COLLATE NOCASE
+           AND lf.id = ? COLLATE NOCASE
+           AND b.status = 'active'
+           AND lf.status = 'active'
+         LIMIT 1`
+      )
+      .bind(rawBundleId, rawFileId)
+      .first<LinkFileRow>();
+
+    if (!row || !row.r2_key || isBlockedSvgRow(row)) {
+      return c.html(
+        renderStatusHtml({
+          title: 'Link Expired',
+          heading: 'This link has expired',
+          message: 'This file is no longer available.',
+          appName: c.env.APP_NAME,
+          homeUrl: c.env.FRONTEND_URL,
+        }),
+        410
+      );
+    }
+
+    const obj = await c.env.FILES.get(row.r2_key);
+    if (!obj) {
+      return c.html(
+        renderStatusHtml({
+          title: 'Link Expired',
+          heading: 'This link has expired',
+          message: 'This file is no longer available.',
+          appName: c.env.APP_NAME,
+          homeUrl: c.env.FRONTEND_URL,
+        }),
+        410
+      );
+    }
+
+    const forceDownload = c.req.query('download') === '1';
+    const isPdf = isPdfRow(row);
+    const isImage = row.type === 'image';
+    const safeName = sanitizeDisplayFilename(row.original_name ?? 'file');
+    const safeAsciiName = safeName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
+    const disposition = forceDownload || (!isImage && !isPdf) ? 'attachment' : 'inline';
+
+    const headers = new Headers();
+    headers.set('Content-Type', row.mime_type || 'application/octet-stream');
+    headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set(
+      'Content-Disposition',
+      `${disposition}; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`
+    );
+    headers.set('Cache-Control', 'private, max-age=300');
+    headers.set(
+      'Content-Security-Policy',
+      isImage ? getFileCspHeader('image') : isPdf ? getFileCspHeader('pdf') : getFileCspHeader('office')
+    );
+
+    return new Response(obj.body, { status: 200, headers });
+  };
+
+  // Self-delete a bundle and its files using deleteToken
+  const handleDeleteBundle = async (c: Context<{ Bindings: Env }>) => {
+    const rawId = (c.req.param('id') ?? '').trim();
+    let token = c.req.header('X-Delete-Token')?.trim() ?? '';
+    if (!token) {
+      try {
+        const body = (await c.req.json()) as { deleteToken?: string };
+        token = (body.deleteToken ?? '').trim();
+      } catch {
+        // ignore missing json
+      }
+    }
+    if (!rawId || !token) {
+      return c.json({ error: 'Delete token is required.' }, 400);
+    }
+
+    const bundle = await c.env.DB
+      .prepare('SELECT * FROM bundles WHERE id = ? COLLATE NOCASE')
+      .bind(rawId)
+      .first<BundleRow>();
+
+    if (!bundle) {
+      return c.json({ error: 'Bundle not found.' }, 404);
+    }
+
+    const providedHash = await sha256Hex(token);
+    if (!bundle.delete_token_hash || !constantTimeEqualStr(providedHash, bundle.delete_token_hash)) {
+      return c.json({ error: 'Invalid delete token.' }, 403);
+    }
+
+    if (bundle.status === 'removed') {
+      return c.json({ ok: true, alreadyRemoved: true });
+    }
+
+    const filesRes = await c.env.DB
+      .prepare(
+        `SELECT lf.id, lf.r2_key, lf.size_bytes, lf.status
+         FROM bundle_items bi
+         INNER JOIN links_files lf ON lf.id = bi.file_id
+         WHERE bi.bundle_id = ?`
+      )
+      .bind(bundle.id)
+      .all<Pick<LinkFileRow, 'id' | 'r2_key' | 'size_bytes' | 'status'>>();
+
+    let freedBytes = 0;
+    const stmts: D1PreparedStatement[] = [
+      c.env.DB
+        .prepare("UPDATE bundles SET status = 'removed', removed_reason = 'user_deleted' WHERE id = ?")
+        .bind(bundle.id),
+    ];
+
+    for (const file of filesRes.results ?? []) {
+      if (file.status === 'active') {
+        if (file.r2_key) {
+          await c.env.FILES.delete(file.r2_key).catch(() => {});
+        }
+        await purgeShortLinkCache(c.req.url, file.id);
+        freedBytes += Math.max(0, file.size_bytes);
+        stmts.push(
+          c.env.DB
+            .prepare("UPDATE links_files SET status = 'removed', removed_reason = 'user_deleted' WHERE id = ? AND status = 'active'")
+            .bind(file.id)
+        );
+      }
+    }
+
+    if (freedBytes > 0) {
+      stmts.push(
+        c.env.DB
+          .prepare('UPDATE storage_stats SET total_bytes = MAX(0, total_bytes - ?) WHERE id = 1')
+          .bind(freedBytes)
+      );
+    }
+
+    await c.env.DB.batch(stmts);
+    return c.json({ ok: true });
+  };
+
+  for (const prefix of ['b', 'B']) {
+    app.get(`/${prefix}/:id`, handleServeBundle);
+    app.get(`/${prefix}/:id/file/:fileId`, handleServeBundleFile);
+    app.delete(`/api/${prefix}/:id`, handleDeleteBundle);
   }
 
   // 5. Public abuse report

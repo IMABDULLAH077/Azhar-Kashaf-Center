@@ -17,7 +17,7 @@ const VALID_HOME_SECTIONS = new Set<HomeSection>([
   'edit-file',
   'extract-data',
 ]);
-const VALID_INPUT_TABS = new Set<InputTab>(['link', 'image', 'document', 'text']);
+const VALID_INPUT_TABS = new Set<InputTab>(['overall', 'link', 'image', 'document', 'text']);
 const VALID_SIZES = new Set<number>(QR_SIZE_OPTIONS.map((o) => o.value));
 const VALID_ECLS = new Set<string>(QR_ECL_OPTIONS.map((o) => o.value));
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -32,7 +32,7 @@ export interface QrGeneratorPrefs {
 }
 
 export const DEFAULT_QR_GENERATOR_PREFS: QrGeneratorPrefs = {
-  activeTab: 'link',
+  activeTab: 'overall',
   sizePx: 1000,
   ecl: 'M',
   fgColor: '#0A1832',
