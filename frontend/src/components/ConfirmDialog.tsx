@@ -10,6 +10,7 @@ interface ConfirmDialogProps {
   danger?: boolean;
   loading?: boolean;
   requireWord?: string;
+  warningText?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -24,6 +25,7 @@ export function ConfirmDialog({
   danger = true,
   loading = false,
   requireWord,
+  warningText,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -91,9 +93,15 @@ export function ConfirmDialog({
           </button>
         </div>
 
-        <p className="text-xs sm:text-[13px] text-[var(--rc-text-muted,var(--ck-text-muted))] leading-relaxed">
+        <p className="text-xs sm:text-[13px] text-[var(--rc-text-muted,var(--ck-text-muted))] leading-relaxed whitespace-pre-line">
           {description}
         </p>
+
+        {warningText && (
+          <div className="rounded-xl px-3.5 py-2.5 text-xs font-medium bg-amber-500/12 text-amber-800 dark:text-amber-300 border border-amber-500/30 leading-relaxed">
+            {warningText}
+          </div>
+        )}
 
         {expected && (
           <div className="space-y-1.5 pt-1">
@@ -118,6 +126,7 @@ export function ConfirmDialog({
         <div className="flex items-center justify-end gap-2.5 pt-2">
           <button
             type="button"
+            autoFocus
             disabled={loading}
             onClick={onCancel}
             className="rc-btn-ghost px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"

@@ -22,6 +22,9 @@ export interface Env {
 }
 
 export type ItemType = 'link' | 'image' | 'document' | 'video';
+export type RetentionType = 'long' | 'short' | 'legacy';
+export type SourceTab = 'overall' | 'text' | 'link' | 'image' | 'document' | 'edit_qr';
+export type StoredSourceTab = SourceTab | 'legacy';
 export type BundleStatus = 'active' | 'removed' | 'blocked';
 export type ItemStatus = 'active' | 'removed' | 'blocked';
 export type ReportStatus = 'open' | 'reviewing' | 'resolved' | 'dismissed';
@@ -29,11 +32,14 @@ export type ReportStatus = 'open' | 'reviewing' | 'resolved' | 'dismissed';
 export interface LinkFileRow {
   id: string;
   type: ItemType;
+  source_tab?: StoredSourceTab;
+  retention_type?: RetentionType;
   original_name: string | null;
   mime_type: string | null;
   size_bytes: number;
   r2_key: string | null;
   target_url: string | null;
+  text_content?: string | null;
   created_at: number;
   delete_token_hash: string | null;
   status: ItemStatus;

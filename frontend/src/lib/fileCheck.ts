@@ -1,6 +1,9 @@
 export type UploadCategory = 'image' | 'document' | 'video';
-export type RecordType = 'link' | 'bundle' | UploadCategory;
+export type RecordType = 'link' | 'text' | 'bundle' | UploadCategory;
 export type InputTab = 'overall' | 'link' | 'image' | 'document' | 'text';
+export type RetentionType = 'long' | 'short' | 'legacy';
+export type SourceTab = 'overall' | 'text' | 'link' | 'image' | 'document' | 'edit_qr';
+export type StoredSourceTab = SourceTab | 'legacy';
 
 export interface UploadRule {
   label: string;
@@ -85,23 +88,25 @@ export function validateUrlInput(raw: string): { ok: true; url: string } | { ok:
   }
 }
 
+export const MAX_QR_TEXT_LENGTH = 1500;
 export const MAX_QR_TEXT_BYTES = 1800;
 
 export function validateTextInput(
   raw: string
-): { ok: true; text: string; byteLength: number } | { ok: false; error: string } {
+): { ok: true; text: string; byteLength: number; charLength: number } | { ok: false; error: string } {
   const trimmed = raw.trim();
   if (!trimmed) {
     return { ok: false, error: 'Please enter some text to generate a QR code.' };
   }
-  const byteLength = new TextEncoder().encode(trimmed).length;
-  if (byteLength > MAX_QR_TEXT_BYTES) {
+  const charLength = trimmed.length;
+  if (charLength > MAX_QR_TEXT_LENGTH) {
     return {
       ok: false,
-      error: `Text is too long for a reliable scannable QR code (${byteLength} / ${MAX_QR_TEXT_BYTES} bytes max).`,
+      error: `Text must be ${MAX_QR_TEXT_LENGTH.toLocaleString()} characters or fewer (currently ${charLength.toLocaleString()}).`,
     };
   }
-  return { ok: true, text: trimmed, byteLength };
+  const byteLength = new TextEncoder().encode(trimmed).length;
+  return { ok: true, text: trimmed, byteLength, charLength };
 }
 
 export type EditableDocKind = 'pdf' | 'word';

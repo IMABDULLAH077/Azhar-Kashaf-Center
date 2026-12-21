@@ -1,4 +1,10 @@
-import type { RecordType, UploadCategory } from './fileCheck';
+import type {
+  RecordType,
+  RetentionType,
+  SourceTab,
+  StoredSourceTab,
+  UploadCategory,
+} from './fileCheck';
 
 export const API_BASE_URL = (
   import.meta.env.VITE_API_URL ||
@@ -14,10 +20,13 @@ const CSRF_HEADER_VALUE = 'AzharKashafAdmin';
 export interface CreatedQrRecord {
   id: string;
   type: RecordType;
+  sourceTab?: SourceTab;
+  retentionType?: 'long' | 'short';
   shortUrl: string;
   deleteToken: string;
   originalName?: string;
   targetUrl?: string;
+  text?: string;
   sizeBytes?: number;
   fileCount?: number;
   createdAt: number;
@@ -151,14 +160,28 @@ export async function createShortLink(url: string, turnstileToken?: string): Pro
   return data;
 }
 
+export async function createTextQr(text: string, turnstileToken?: string): Promise<CreatedQrRecord> {
+  const res = await fetchWithRetry(`${API_BASE_URL}/api/text`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(turnstileToken ? { text, turnstileToken } : { text }),
+  });
+  const data = (await res.json()) as CreatedQrRecord & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not create text QR.');
+  }
+  return data;
+}
+
 function sendSingleUploadXhr(params: {
   file: File;
   category: UploadCategory;
+  sourceTab?: SourceTab;
   turnstileToken?: string;
   convertedUploadTicket?: string;
   onProgress: (pct: number) => void;
 }): Promise<CreatedQrRecord> {
-  const { file, category, turnstileToken, convertedUploadTicket, onProgress } = params;
+  const { file, category, sourceTab, turnstileToken, convertedUploadTicket, onProgress } = params;
 
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -167,6 +190,9 @@ function sendSingleUploadXhr(params: {
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
     xhr.setRequestHeader('X-File-Category', category);
+    if (sourceTab) {
+      xhr.setRequestHeader('X-Source-Tab', sourceTab);
+    }
     if (turnstileToken) {
       xhr.setRequestHeader('X-Turnstile-Token', turnstileToken);
     }
@@ -208,6 +234,7 @@ function sendSingleUploadXhr(params: {
 export async function uploadFileWithProgress(params: {
   file: File;
   category: UploadCategory;
+  sourceTab?: SourceTab;
   turnstileToken?: string;
   convertedUploadTicket?: string;
   onProgress: (pct: number) => void;
@@ -234,6 +261,7 @@ export async function reserveUploadSlot(params: {
   fileName: string;
   sizeBytes: number;
   category: UploadCategory;
+  sourceTab?: SourceTab;
   mimeType?: string;
   turnstileToken?: string;
 }): Promise<ReservedUploadSlot> {
@@ -254,10 +282,11 @@ function sendReservedUploadXhr(params: {
   uploadToken: string;
   file: File;
   category: UploadCategory;
+  sourceTab?: SourceTab;
   signal?: AbortSignal;
   onProgress: (pct: number) => void;
 }): Promise<CreatedQrRecord> {
-  const { id, uploadToken, file, category, signal, onProgress } = params;
+  const { id, uploadToken, file, category, sourceTab, signal, onProgress } = params;
 
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -271,6 +300,9 @@ function sendReservedUploadXhr(params: {
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
     xhr.setRequestHeader('X-File-Category', category);
+    if (sourceTab) {
+      xhr.setRequestHeader('X-Source-Tab', sourceTab);
+    }
     xhr.setRequestHeader('X-Upload-Token', uploadToken);
 
     const onAbortSignal = () => {
@@ -335,6 +367,7 @@ export async function uploadToReservedSlot(params: {
   uploadToken: string;
   file: File;
   category: UploadCategory;
+  sourceTab?: SourceTab;
   signal?: AbortSignal;
   onProgress: (pct: number) => void;
 }): Promise<CreatedQrRecord> {
@@ -528,6 +561,14 @@ async function adminFetch<T>(path: string, options: RequestInit = {}): Promise<T
 export type AnalyticsRange = '7d' | '30d' | '90d';
 export type AdminReportStatus = 'open' | 'reviewing' | 'resolved' | 'dismissed';
 
+export interface RetentionRuleSummary {
+  minDays: number;
+  maxDays: number | null;
+  autoExpire: boolean;
+  label: string;
+  shortLabel: string;
+}
+
 export interface AdminStatsResponse {
   totalBytes: number;
   limitBytes: number;
@@ -539,6 +580,7 @@ export interface AdminStatsResponse {
   retentionDocumentDays: number | null;
   retentionVideoDays: number | null;
   retentionLinkDays: number | null;
+  retentionRules?: Record<RetentionType, RetentionRuleSummary>;
   countsByType: Record<string, number>;
   oldestActiveFileDate: number | null;
   unresolvedReportsCount: number;
@@ -590,18 +632,34 @@ export interface ChangeOwnerEmailResponse {
   message: string;
 }
 
+export interface AdminItemRetention {
+  retentionType: RetentionType;
+  ageMs: number;
+  ageDays: number;
+  minDays: number;
+  maxDays: number | null;
+  daysLeft: number | null;
+  isProtected: boolean;
+  isEligible: boolean;
+  isExpired: boolean;
+}
+
 export interface AdminFileItem {
   id: string;
   type: string;
+  source_tab?: StoredSourceTab;
+  retention_type?: RetentionType;
   original_name: string | null;
   mime_type: string | null;
   size_bytes: number;
   target_url: string | null;
+  text_content?: string | null;
   created_at: number;
   status: string;
   removed_reason: string | null;
   access_count?: number;
   last_accessed_at?: number | null;
+  retention?: AdminItemRetention;
 }
 
 export interface AdminReportItem {
@@ -627,6 +685,7 @@ export interface CleanupPreviewResponse {
   wouldTriggerFifo: boolean;
   retentionCount: number;
   fifoCount: number;
+  skippedProtectedCount?: number;
   totalFilesToDelete: number;
   totalBytesToFree: number;
   projectedTotalAfter: number;
@@ -764,6 +823,8 @@ export const adminApi = {
   files: (params: {
     q?: string;
     type?: string;
+    retentionType?: RetentionType;
+    sourceTab?: StoredSourceTab;
     status?: string;
     sortBy?: string;
     sortDir?: 'asc' | 'desc';
@@ -775,6 +836,8 @@ export const adminApi = {
     const qs = new URLSearchParams();
     if (params.q) qs.set('q', params.q);
     if (params.type) qs.set('type', params.type);
+    if (params.retentionType) qs.set('retentionType', params.retentionType);
+    if (params.sourceTab) qs.set('sourceTab', params.sourceTab);
     if (params.status) qs.set('status', params.status);
     if (params.sortBy) qs.set('sortBy', params.sortBy);
     if (params.sortDir) qs.set('sortDir', params.sortDir);
@@ -790,13 +853,17 @@ export const adminApi = {
     }>(`/files?${qs.toString()}`);
   },
   deleteFile: (id: string) =>
-    adminFetch<{ ok: boolean }>(`/f/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    adminFetch<{ ok: boolean }>(`/f/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: { 'X-Confirm-Delete': 'true' },
+      body: JSON.stringify({ confirmed: true }),
+    }),
   bulkDeleteFiles: (ids: string[]) =>
     adminFetch<{ ok: boolean; deletedCount: number; bytesFreed: number; deletedIds: string[] }>(
       '/files/bulk-delete',
       {
         method: 'POST',
-        body: JSON.stringify({ ids }),
+        body: JSON.stringify({ ids, confirmed: true }),
       }
     ),
   blockItem: (id: string, action: 'block' | 'unblock') =>
@@ -812,6 +879,7 @@ export const adminApi = {
       filesDeleted: number;
       bytesFreed: number;
       totalAfter: number;
+      skippedProtectedCount?: number;
     }>('/cleanup', { method: 'POST', body: '{}' }),
   reports: (params?: { status?: string; q?: string; page?: number; pageSize?: number }) => {
     const qs = new URLSearchParams();

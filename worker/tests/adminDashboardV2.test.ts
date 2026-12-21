@@ -161,7 +161,7 @@ describe('Admin Dashboard V2 Worker API', () => {
           'X-Requested-With': CSRF,
           Cookie: cookie,
         },
-        body: JSON.stringify({ ids: ['does_not_exist'] }),
+        body: JSON.stringify({ ids: ['does_not_exist'], confirmed: true }),
       },
       env
     );
@@ -430,7 +430,7 @@ describe('Admin Dashboard V2 Worker API', () => {
           'X-Requested-With': CSRF,
           Cookie: cookie,
         },
-        body: JSON.stringify({ ids: ['f_small_old', 'f_big_mid'] }),
+        body: JSON.stringify({ ids: ['f_small_old', 'f_big_mid'], confirmed: true }),
       },
       env
     );
@@ -660,20 +660,20 @@ describe('Admin Dashboard V2 Worker API', () => {
     expect(stats.retentionLinkDays).toBe(60);
 
     const now = Date.now();
-    // Seed an expired image (10 days old) and a fresh image (1 day old)
+    // Seed an expired short image (16 days old > 15d max) and a fresh short image (1 day old)
     await env.FILES.put('image/expired.png', PNG_BYTES);
     await env.FILES.put('image/fresh.png', PNG_BYTES);
     await env.DB
       .prepare(
-        `INSERT INTO links_files (id, type, original_name, mime_type, size_bytes, r2_key, created_at, status)
-         VALUES ('exp_img', 'image', 'expired.png', 'image/png', 1024, 'image/expired.png', ?, 'active')`
+        `INSERT INTO links_files (id, type, source_tab, retention_type, original_name, mime_type, size_bytes, r2_key, created_at, status)
+         VALUES ('exp_img', 'image', 'image', 'short', 'expired.png', 'image/png', 1024, 'image/expired.png', ?, 'active')`
       )
-      .bind(now - 10 * 86_400_000)
+      .bind(now - 16 * 86_400_000)
       .run();
     await env.DB
       .prepare(
-        `INSERT INTO links_files (id, type, original_name, mime_type, size_bytes, r2_key, created_at, status)
-         VALUES ('new_img', 'image', 'fresh.png', 'image/png', 1024, 'image/fresh.png', ?, 'active')`
+        `INSERT INTO links_files (id, type, source_tab, retention_type, original_name, mime_type, size_bytes, r2_key, created_at, status)
+         VALUES ('new_img', 'image', 'image', 'short', 'fresh.png', 'image/png', 1024, 'image/fresh.png', ?, 'active')`
       )
       .bind(now - 86_400_000)
       .run();

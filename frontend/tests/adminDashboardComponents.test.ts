@@ -291,9 +291,9 @@ describe('Admin Dashboard V2 Frontend Components & Helpers', () => {
         onSessionExpired: noop,
       })
     );
-    expect(settingsHtml).toContain('Optional Age Retention per File Type (Days)');
+    expect(settingsHtml).toContain('Fixed Retention Policy (Configured on Server)');
     expect(settingsHtml).toContain('Preview Cleanup');
-    expect(settingsHtml).toContain('value="14"');
+    expect(settingsHtml).toContain('90–180 days (3–6 months)');
 
     const accountHtml = renderToStaticMarkup(
       React.createElement(AdminAccountSection, {

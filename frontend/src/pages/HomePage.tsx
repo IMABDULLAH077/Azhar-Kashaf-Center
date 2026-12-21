@@ -35,6 +35,7 @@ import { QRPreview } from '../components/QRPreview';
 import {
   createFileBundle,
   createShortLink,
+  createTextQr,
   deleteUploadedItem,
   uploadFileWithProgress,
   warmupApiConnection,
@@ -42,7 +43,7 @@ import {
 } from '../lib/api';
 import {
   formatBytes,
-  MAX_QR_TEXT_BYTES,
+  MAX_QR_TEXT_LENGTH,
   OVERALL_UPLOAD_RULES,
   reorderListItems,
   UPLOAD_RULES,
@@ -168,7 +169,7 @@ export function HomePage() {
     warmupApiConnection();
   }, []);
 
-  const textByteCount = useMemo(() => new TextEncoder().encode(textInput.trim()).length, [textInput]);
+  const textCharCount = useMemo(() => textInput.trim().length, [textInput]);
 
   // Live re-render of QR preview & download presets when customization changes for an active generated QR
   useEffect(() => {
@@ -192,8 +193,9 @@ export function HomePage() {
 
   const runUploadAndGenerate = useCallback(
     async (params: {
-      mode: 'link' | 'image' | 'document';
+      mode: 'link' | 'text' | 'image' | 'document';
       url?: string;
+      text?: string;
       file?: File | null;
     }) => {
       const reqId = ++generateReqIdRef.current;
@@ -209,9 +211,12 @@ export function HomePage() {
         const created =
           params.mode === 'link'
             ? await createShortLink(params.url ?? '')
+            : params.mode === 'text'
+            ? await createTextQr(params.text ?? '')
             : await uploadFileWithProgress({
                 file: params.file!,
                 category: params.mode,
+                sourceTab: params.mode,
                 onProgress: (pct) => {
                   if (generateReqIdRef.current === reqId) setProgress(pct);
                 },
@@ -319,6 +324,7 @@ export function HomePage() {
         const created = await uploadFileWithProgress({
           file: item.file,
           category: item.category,
+          sourceTab: 'overall',
           onProgress: (pct) => {
             if (generateReqIdRef.current !== reqId) return;
             const overallPct = Math.min(
@@ -461,21 +467,10 @@ export function HomePage() {
         setError(check.error);
         return;
       }
-      try {
-        const qr = generateVerifiedQr({
-          shortUrl: check.text,
-          sizePx,
-          errorCorrection: ecl,
-          fgColor,
-          bgColor,
-          safeMargin,
-        });
-        setRecord(null);
-        setGeneratedText(check.text);
-        setAssets(qr);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to generate QR for this text.');
-      }
+      await runUploadAndGenerate({
+        mode: 'text',
+        text: check.text,
+      });
       return;
     }
 
@@ -535,12 +530,12 @@ export function HomePage() {
     activeTab === 'overall'
       ? `${overallFiles.length} of ${OVERALL_UPLOAD_RULES.maxFiles} files · Max ${OVERALL_UPLOAD_RULES.maxTotalLabel} total`
       : activeTab === 'link'
-      ? 'HTTPS / HTTP URL'
+      ? 'HTTPS / HTTP URL · 7–15 days'
       : activeTab === 'text'
-      ? 'Client-Side Offline'
+      ? `Max ${MAX_QR_TEXT_LENGTH.toLocaleString()} chars · 3–6 months`
       : activeTab === 'image'
-      ? `Max ${UPLOAD_RULES.image.maxLabel}`
-      : `Max ${UPLOAD_RULES.document.maxLabel}`;
+      ? `Max ${UPLOAD_RULES.image.maxLabel} · 7–15 days`
+      : `Max ${UPLOAD_RULES.document.maxLabel} · 7–15 days`;
 
   const hasCustomSettings =
     sizePx !== DEFAULT_QR_GENERATOR_PREFS.sizePx ||
@@ -550,11 +545,11 @@ export function HomePage() {
     safeMargin !== DEFAULT_QR_GENERATOR_PREFS.safeMargin;
 
   const textByteStatusTone =
-    textByteCount === 0
+    textCharCount === 0
       ? { dot: 'bg-slate-400', text: 'ck-text-muted' }
-      : textByteCount > MAX_QR_TEXT_BYTES
+      : textCharCount > MAX_QR_TEXT_LENGTH
       ? { dot: 'bg-rose-500', text: 'text-rose-600 dark:text-rose-400' }
-      : textByteCount / MAX_QR_TEXT_BYTES >= 0.8
+      : textCharCount / MAX_QR_TEXT_LENGTH >= 0.8
       ? { dot: 'bg-amber-500', text: 'ck-gold-text' }
       : { dot: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400' };
 
@@ -892,7 +887,7 @@ export function HomePage() {
                             className={`w-2 h-2 rounded-full ${textByteStatusTone.dot}`}
                           />
                           <span className={`font-mono text-[11px] font-semibold ${textByteStatusTone.text}`}>
-                            {textByteCount} / {MAX_QR_TEXT_BYTES} bytes
+                            {textCharCount} / {MAX_QR_TEXT_LENGTH} chars
                           </span>
                         </div>
                       </div>
@@ -1017,33 +1012,25 @@ export function HomePage() {
                     </div>
                   )}
 
-                  {/* Honest Storage & Privacy Notice */}
-                  {activeTab === 'text' ? (
-                    <div className="mt-3 flex items-start gap-2.5 ck-surface-recessed rounded-xl p-3.5 text-xs ck-text-muted leading-relaxed">
-                      <Lock className="w-4 h-4 text-[#D9A441] dark:text-[#E8B94F] shrink-0 mt-0.5" />
-                      <div>
-                        <p className="font-semibold ck-text-main">100% Client-Side Encoding</p>
-                        <p className="mt-0.5">
-                          Your text is encoded directly into the QR code in your browser — nothing is
-                          uploaded to the server. Works offline and never expires.
-                        </p>
-                      </div>
+                  {/* Honest Storage & Retention Notice */}
+                  <div className="mt-3 flex items-start gap-2.5 ck-surface-recessed rounded-xl p-3.5 text-xs ck-text-muted leading-relaxed">
+                    <Info className="w-4 h-4 text-[#D9A441] dark:text-[#E8B94F] shrink-0 mt-0.5" />
+                    <div>
+                      <p>
+                        <strong className="ck-text-main">
+                          {activeTab === 'overall' || activeTab === 'text'
+                            ? 'Stored for 3 to 6 months (90 to 180 days).'
+                            : 'Stored for 7 to 15 days.'}
+                        </strong>{' '}
+                        The QR link stops working after deletion, and the admin may delete items
+                        earlier.
+                      </p>
+                      <p className="mt-1">
+                        Anyone who has the short link can open the content. Do not upload private or
+                        illegal material.
+                      </p>
                     </div>
-                  ) : (
-                    <div className="mt-3 flex items-start gap-2.5 ck-surface-recessed rounded-xl p-3.5 text-xs ck-text-muted leading-relaxed">
-                      <Info className="w-4 h-4 text-[#D9A441] dark:text-[#E8B94F] shrink-0 mt-0.5" />
-                      <div>
-                        <p>
-                          Files are kept as long as storage is available; the oldest files may be
-                          removed when the storage limit is reached.
-                        </p>
-                        <p className="mt-1">
-                          Anyone who has the short link can open the file. Do not upload private or
-                          illegal material.
-                        </p>
-                      </div>
-                    </div>
-                  )}
+                  </div>
                 </div>
 
                 {/* Step 2: Customize */}

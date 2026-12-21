@@ -534,6 +534,7 @@ describe('Public API & Security Verification (Part D7)', () => {
         headers: {
           Origin: ORIGIN,
           'X-Requested-With': CSRF,
+          'X-Confirm-Delete': 'true',
           Cookie: sessionCookie,
         },
       },
@@ -610,6 +611,7 @@ describe('Public API & Security Verification (Part D7)', () => {
         headers: {
           Origin: ORIGIN,
           'X-Requested-With': CSRF,
+          'X-Confirm-Delete': 'true',
           Cookie: sessionCookie,
         },
       },

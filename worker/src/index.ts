@@ -56,6 +56,8 @@ export function createApp() {
         'X-Requested-With',
         'X-File-Name',
         'X-File-Category',
+        'X-Source-Tab',
+        'X-Confirm-Delete',
         'X-Turnstile-Token',
         'X-Delete-Token',
         'X-Upload-Token',

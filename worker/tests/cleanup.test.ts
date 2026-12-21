@@ -263,14 +263,14 @@ describe('FIFO Storage Auto-Cleanup, Cron & 70% Email Alerts (Part C7 & E6)', ()
     const res = await runStorageCleanup({ env, trigger: 'daily', now });
     expect(res.ran).toBe(true);
     expect(res.filesDeleted).toBe(0);
-    expect(res.note).toBe('stopped_all_files_under_7_days');
+    expect(res.note).toBe('stopped_all_files_protected');
     expect(env.FILES.store.has('document/recent.pdf')).toBe(true);
 
     const logRow = await env.DB
       .prepare('SELECT note, files_deleted FROM cleanup_log ORDER BY id DESC LIMIT 1')
       .first<{ note: string | null; files_deleted: number }>();
     expect(logRow?.files_deleted).toBe(0);
-    expect(logRow?.note).toBe('stopped_all_files_under_7_days');
+    expect(logRow?.note).toBe('stopped_all_files_protected');
 
     // Reserve above HARD_STOP_BYTES (9.5 GB) with valid 20 MB document must fail with 507 without deleting recent1
     const reserveRes = await app.request(

@@ -3,10 +3,6 @@ import {
   AlertCircle,
   CheckCircle2,
   Eye,
-  FileText,
-  Film,
-  Image as ImageIcon,
-  Link2,
   Play,
   Save,
   Settings,
@@ -29,19 +25,12 @@ interface AdminCleanupSettingsSectionProps {
   onSessionExpired: () => void;
 }
 
-function parseDaysField(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const parsed = Number.parseInt(trimmed, 10);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
 function formatItemAge(createdAt: number): string {
   const days = Math.max(0, Math.floor((Date.now() - createdAt) / (24 * 60 * 60 * 1000)));
   return `${days}d`;
 }
 
-/** Cleanup thresholds, live capacity meter, per-file-type retention settings, and dry-run preview. */
+/** Cleanup thresholds, live capacity meter, fixed retention policy summary, and dry-run preview. */
 export function AdminCleanupSettingsSection({
   stats,
   onNotice,
@@ -51,22 +40,6 @@ export function AdminCleanupSettingsSection({
 }: AdminCleanupSettingsSectionProps) {
   const [triggerPct, setTriggerPct] = useState(stats?.triggerPct ?? 80);
   const [targetPct, setTargetPct] = useState(stats?.targetPct ?? 70);
-  const [retentionImageDays, setRetentionImageDays] = useState<string>(
-    stats?.retentionImageDays ? String(stats.retentionImageDays) : ''
-  );
-  const [retentionDocumentDays, setRetentionDocumentDays] = useState<string>(
-    stats?.retentionDocumentDays ? String(stats.retentionDocumentDays) : ''
-  );
-  const [retentionVideoDays, setRetentionVideoDays] = useState<string>(
-    stats?.retentionVideoDays ? String(stats.retentionVideoDays) : ''
-  );
-  const [retentionLinkDays, setRetentionLinkDays] = useState<string>(
-    stats?.retentionLinkDays
-      ? String(stats.retentionLinkDays)
-      : stats?.expireLinksMonths
-      ? String(stats.expireLinksMonths * 30)
-      : ''
-  );
   const [hydrated, setHydrated] = useState(Boolean(stats));
 
   const [saving, setSaving] = useState(false);
@@ -80,39 +53,17 @@ export function AdminCleanupSettingsSection({
     if (!stats || hydrated) return;
     setTriggerPct(stats.triggerPct);
     setTargetPct(stats.targetPct);
-    setRetentionImageDays(stats.retentionImageDays ? String(stats.retentionImageDays) : '');
-    setRetentionDocumentDays(stats.retentionDocumentDays ? String(stats.retentionDocumentDays) : '');
-    setRetentionVideoDays(stats.retentionVideoDays ? String(stats.retentionVideoDays) : '');
-    setRetentionLinkDays(
-      stats.retentionLinkDays
-        ? String(stats.retentionLinkDays)
-        : stats.expireLinksMonths
-        ? String(stats.expireLinksMonths * 30)
-        : ''
-    );
     setHydrated(true);
   }, [stats, hydrated]);
 
   const savedSnapshot = {
     triggerPct: stats?.triggerPct ?? 80,
     targetPct: stats?.targetPct ?? 70,
-    img: stats?.retentionImageDays ? String(stats.retentionImageDays) : '',
-    doc: stats?.retentionDocumentDays ? String(stats.retentionDocumentDays) : '',
-    vid: stats?.retentionVideoDays ? String(stats.retentionVideoDays) : '',
-    lnk: stats?.retentionLinkDays
-      ? String(stats.retentionLinkDays)
-      : stats?.expireLinksMonths
-      ? String(stats.expireLinksMonths * 30)
-      : '',
   };
 
   const hasUnsaved = Boolean(stats) && (
     triggerPct !== savedSnapshot.triggerPct ||
-    targetPct !== savedSnapshot.targetPct ||
-    retentionImageDays !== savedSnapshot.img ||
-    retentionDocumentDays !== savedSnapshot.doc ||
-    retentionVideoDays !== savedSnapshot.vid ||
-    retentionLinkDays !== savedSnapshot.lnk
+    targetPct !== savedSnapshot.targetPct
   );
 
   const thresholdInvalid =
@@ -132,13 +83,8 @@ export function AdminCleanupSettingsSection({
       await adminApi.updateSettings({
         triggerPct,
         targetPct,
-        expireLinksMonths: null,
-        retentionImageDays: parseDaysField(retentionImageDays),
-        retentionDocumentDays: parseDaysField(retentionDocumentDays),
-        retentionVideoDays: parseDaysField(retentionVideoDays),
-        retentionLinkDays: parseDaysField(retentionLinkDays),
       });
-      onNotice('Cleanup thresholds and per-type retention rules saved.');
+      onNotice('Cleanup thresholds saved.');
       setPreview(null);
       onChanged();
     } catch (err) {
@@ -160,10 +106,6 @@ export function AdminCleanupSettingsSection({
   const handleDiscard = () => {
     setTriggerPct(savedSnapshot.triggerPct);
     setTargetPct(savedSnapshot.targetPct);
-    setRetentionImageDays(savedSnapshot.img);
-    setRetentionDocumentDays(savedSnapshot.doc);
-    setRetentionVideoDays(savedSnapshot.vid);
-    setRetentionLinkDays(savedSnapshot.lnk);
   };
 
   const handleDryRunPreview = async () => {
@@ -191,8 +133,11 @@ export function AdminCleanupSettingsSection({
       const res = await adminApi.runCleanup();
       setConfirmRunOpen(false);
       setPreview(null);
+      const skippedCount = res.skippedProtectedCount ?? 0;
+      const skippedNote =
+        skippedCount > 0 ? ` ${skippedCount} protected item(s) skipped.` : '';
       onNotice(
-        `Cleanup finished: ${res.filesDeleted} file(s) removed, ${formatBytes(res.bytesFreed)} freed.`
+        `Cleanup finished: ${res.filesDeleted} file(s) removed, ${formatBytes(res.bytesFreed)} freed.${skippedNote}`
       );
       onChanged();
     } catch (err) {
@@ -364,92 +309,31 @@ export function AdminCleanupSettingsSection({
           <div className="border-t border-[var(--rc-border)] pt-4 space-y-3">
             <div>
               <h4 className="text-xs font-bold text-[var(--rc-text)]">
-                Optional Age Retention per File Type (Days)
+                Fixed Retention Policy (Configured on Server)
               </h4>
               <p className="text-[11px] text-[var(--rc-text-muted)] mt-0.5">
-                Leave blank to keep items indefinitely until storage capacity triggers FIFO cleanup.
+                Daily Cron auto-expires items past their maximum window; storage cleanup only removes eligible items past their minimum.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="p-2.5 rounded-xl bg-[var(--rc-surface)] border border-[var(--rc-border)] space-y-1.5">
-                <label
-                  htmlFor="ret-image"
-                  className="flex items-center gap-1.5 text-xs font-semibold text-[var(--rc-text)]"
-                >
-                  <ImageIcon className="w-3.5 h-3.5 text-[var(--rc-gold)]" />
-                  Images (days)
-                </label>
-                <input
-                  id="ret-image"
-                  type="number"
-                  min={1}
-                  max={3650}
-                  placeholder="Never expire"
-                  value={retentionImageDays}
-                  onChange={(e) => setRetentionImageDays(e.target.value)}
-                  className="rc-input w-full h-9 px-2.5 text-xs font-mono"
-                />
+            <div className="space-y-2 text-xs">
+              <div className="p-2.5 rounded-xl bg-[var(--rc-surface)] border border-[var(--rc-border)] flex items-center justify-between gap-2">
+                <span className="font-semibold text-[var(--rc-text)]">Overall &amp; Text</span>
+                <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
+                  90–180 days (3–6 months)
+                </span>
               </div>
-
-              <div className="p-2.5 rounded-xl bg-[var(--rc-surface)] border border-[var(--rc-border)] space-y-1.5">
-                <label
-                  htmlFor="ret-doc"
-                  className="flex items-center gap-1.5 text-xs font-semibold text-[var(--rc-text)]"
-                >
-                  <FileText className="w-3.5 h-3.5 text-[var(--rc-gold)]" />
-                  Documents (days)
-                </label>
-                <input
-                  id="ret-doc"
-                  type="number"
-                  min={1}
-                  max={3650}
-                  placeholder="Never expire"
-                  value={retentionDocumentDays}
-                  onChange={(e) => setRetentionDocumentDays(e.target.value)}
-                  className="rc-input w-full h-9 px-2.5 text-xs font-mono"
-                />
+              <div className="p-2.5 rounded-xl bg-[var(--rc-surface)] border border-[var(--rc-border)] flex items-center justify-between gap-2">
+                <span className="font-semibold text-[var(--rc-text)]">Link, Image, Document &amp; Edited QR</span>
+                <span className="font-mono text-[11px] text-sky-600 dark:text-sky-400">
+                  7–15 days
+                </span>
               </div>
-
-              <div className="p-2.5 rounded-xl bg-[var(--rc-surface)] border border-[var(--rc-border)] space-y-1.5">
-                <label
-                  htmlFor="ret-video"
-                  className="flex items-center gap-1.5 text-xs font-semibold text-[var(--rc-text)]"
-                >
-                  <Film className="w-3.5 h-3.5 text-[var(--rc-gold)]" />
-                  Videos (days)
-                </label>
-                <input
-                  id="ret-video"
-                  type="number"
-                  min={1}
-                  max={3650}
-                  placeholder="Never expire"
-                  value={retentionVideoDays}
-                  onChange={(e) => setRetentionVideoDays(e.target.value)}
-                  className="rc-input w-full h-9 px-2.5 text-xs font-mono"
-                />
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-[var(--rc-surface)] border border-[var(--rc-border)] space-y-1.5">
-                <label
-                  htmlFor="ret-link"
-                  className="flex items-center gap-1.5 text-xs font-semibold text-[var(--rc-text)]"
-                >
-                  <Link2 className="w-3.5 h-3.5 text-[var(--rc-gold)]" />
-                  Short Links (days)
-                </label>
-                <input
-                  id="ret-link"
-                  type="number"
-                  min={1}
-                  max={3650}
-                  placeholder="Never expire"
-                  value={retentionLinkDays}
-                  onChange={(e) => setRetentionLinkDays(e.target.value)}
-                  className="rc-input w-full h-9 px-2.5 text-xs font-mono"
-                />
+              <div className="p-2.5 rounded-xl bg-[var(--rc-surface)] border border-[var(--rc-border)] flex items-center justify-between gap-2">
+                <span className="font-semibold text-[var(--rc-text)]">Older uploads (legacy)</span>
+                <span className="font-mono text-[11px] text-[var(--rc-text-muted)]">
+                  Cleanup after 7d · No auto-expiry
+                </span>
               </div>
             </div>
           </div>

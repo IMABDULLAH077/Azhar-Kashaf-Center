@@ -313,6 +313,7 @@ export function DocumentQrEditor() {
           fileName: file.name,
           sizeBytes: file.size,
           category: 'document',
+          sourceTab: 'edit_qr',
           mimeType: file.type || 'application/pdf',
         });
         timing.mark('reserve done');
@@ -378,6 +379,7 @@ export function DocumentQrEditor() {
         reserved,
         file,
         category: 'document',
+        sourceTab: 'edit_qr',
         onProgress: (pct) => {
           if (openReqIdRef.current === reqId) setUploadProgress(pct);
         },
@@ -494,6 +496,7 @@ export function DocumentQrEditor() {
           fileName: selectedFile.name,
           sizeBytes: selectedFile.size,
           category: 'document',
+          sourceTab: 'edit_qr',
           mimeType: selectedFile.type || 'application/pdf',
         });
         if (openReqIdRef.current !== reqId) {
@@ -535,6 +538,7 @@ export function DocumentQrEditor() {
       reserved,
       file: selectedFile,
       category: 'document',
+      sourceTab: 'edit_qr',
       onProgress: (pct) => {
         if (openReqIdRef.current === reqId) setUploadProgress(pct);
       },
@@ -755,6 +759,11 @@ export function DocumentQrEditor() {
                 {wordToPdfEnabled ? 'PDF & Word Ready' : 'PDF Ready · Word Coming Soon'}
               </span>
             )}
+          </div>
+
+          <div className="rounded-xl px-3.5 py-2.5 text-xs ck-text-muted bg-[var(--ck-surface-2)] border border-[var(--ck-border)] leading-relaxed">
+            <strong className="ck-text-main">Stored for 7 to 15 days.</strong>{' '}
+            The embedded QR link stops working after deletion, and the admin may delete files earlier.
           </div>
 
           <input

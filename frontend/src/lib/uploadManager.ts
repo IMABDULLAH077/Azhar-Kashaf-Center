@@ -4,7 +4,7 @@ import {
   type CreatedQrRecord,
   type ReservedUploadSlot,
 } from './api';
-import type { UploadCategory } from './fileCheck';
+import type { SourceTab, UploadCategory } from './fileCheck';
 
 export type ManagedUploadStatus = 'uploading' | 'ready' | 'error' | 'cancelled';
 
@@ -54,9 +54,10 @@ export function startManagedReservedUpload(params: {
   reserved: ReservedUploadSlot;
   file: File;
   category: UploadCategory;
+  sourceTab?: SourceTab;
   onProgress?: (pct: number) => void;
 }): ManagedUpload {
-  const { reserved, file, category, onProgress } = params;
+  const { reserved, file, category, sourceTab, onProgress } = params;
   const abortController = new AbortController();
 
   const entry: ManagedUpload = {
@@ -78,6 +79,7 @@ export function startManagedReservedUpload(params: {
     uploadToken: reserved.uploadToken,
     file,
     category,
+    sourceTab,
     signal: abortController.signal,
     onProgress: (pct) => {
       entry.progress = pct;

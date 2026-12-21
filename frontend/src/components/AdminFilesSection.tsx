@@ -25,7 +25,7 @@ import {
   isAdminUnauthorizedError,
   type AdminFileItem,
 } from '../lib/api';
-import { formatBytes } from '../lib/fileCheck';
+import { formatBytes, type RetentionType, type StoredSourceTab } from '../lib/fileCheck';
 import {
   buildCrispSvg,
   buildQrPayload,
@@ -46,8 +46,42 @@ interface AdminFilesSectionProps {
 }
 
 type SortByOption = 'created_at' | 'size_bytes' | 'access_count' | 'type' | 'status';
+type RetentionSectionFilter = 'all' | RetentionType;
 
-function getTypeMeta(type: string) {
+const RETENTION_SECTIONS: Array<{ id: RetentionSectionFilter; label: string }> = [
+  { id: 'all', label: 'All Uploads' },
+  { id: 'long', label: 'Overall & Text – stored for 3 to 6 months' },
+  { id: 'short', label: 'Link, Image, Document & Edited QR – stored for 7 to 15 days' },
+  { id: 'legacy', label: 'Older uploads' },
+];
+
+function formatSourceTabLabel(sourceTab?: StoredSourceTab, type?: string): string {
+  if (sourceTab === 'overall') return 'Overall';
+  if (sourceTab === 'text') return 'Text';
+  if (sourceTab === 'link') return 'Link';
+  if (sourceTab === 'image') return 'Image';
+  if (sourceTab === 'document') return 'Document';
+  if (sourceTab === 'edit_qr') return 'Edited QR';
+  if (sourceTab === 'legacy') return 'Older upload';
+  if (type === 'image') return 'Image';
+  if (type === 'document') return 'Document';
+  if (type === 'video') return 'Video';
+  return 'Link';
+}
+
+function formatRetentionPeriodLabel(retentionType?: RetentionType): string {
+  if (retentionType === 'long') return '3 to 6 months (90 to 180 days)';
+  if (retentionType === 'short') return '7 to 15 days';
+  return 'Older upload (cleanup after 7 days, never auto-expires)';
+}
+
+function computeClientAgeDays(createdAt: number): number {
+  if (!createdAt || createdAt <= 0) return 0;
+  return Math.max(0, Math.floor((Date.now() - createdAt) / (24 * 60 * 60 * 1000)));
+}
+
+function getTypeMeta(type: string, sourceTab?: StoredSourceTab) {
+  if (sourceTab === 'text') return { label: 'Text', Icon: FileText, tone: 'text-amber-500 dark:text-[#E8B94F]' };
   if (type === 'document') return { label: 'Document', Icon: FileText, tone: 'text-[var(--rc-gold)]' };
   if (type === 'image') return { label: 'Image', Icon: ImageIcon, tone: 'text-sky-500 dark:text-[#93B4FF]' };
   if (type === 'video') return { label: 'Video', Icon: Film, tone: 'text-cyan-500 dark:text-[#38BDF8]' };
@@ -95,6 +129,7 @@ export function AdminFilesSection({
 }: AdminFilesSectionProps) {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
+  const [retentionSection, setRetentionSection] = useState<RetentionSectionFilter>('all');
   const [typeFilter, setTypeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [dateFrom, setDateFrom] = useState('');
@@ -153,6 +188,7 @@ export function AdminFilesSection({
       const res = await adminApi.files({
         q: debouncedQ || undefined,
         type: typeFilter || undefined,
+        retentionType: retentionSection === 'all' ? undefined : retentionSection,
         status: statusFilter || undefined,
         sortBy,
         sortDir,
@@ -181,7 +217,7 @@ export function AdminFilesSection({
         setLoading(false);
       }
     }
-  }, [debouncedQ, typeFilter, statusFilter, sortBy, sortDir, dateFrom, dateTo, page, onError, onSessionExpired]);
+  }, [debouncedQ, typeFilter, retentionSection, statusFilter, sortBy, sortDir, dateFrom, dateTo, page, onError, onSessionExpired]);
 
   useEffect(() => {
     void loadFiles();
@@ -200,6 +236,7 @@ export function AdminFilesSection({
   const resetFilters = () => {
     setSearchInput('');
     setDebouncedQ('');
+    setRetentionSection('all');
     setTypeFilter('');
     setStatusFilter('');
     setDateFrom('');
@@ -395,11 +432,74 @@ export function AdminFilesSection({
   };
 
   const hasActiveFilters = Boolean(
-    searchInput || typeFilter || statusFilter || dateFrom || dateTo
+    searchInput || retentionSection !== 'all' || typeFilter || statusFilter || dateFrom || dateTo
   );
+
+  const confirmDialogDetails = useMemo(() => {
+    if (!confirmState) return null;
+    const targetIds = confirmState.mode === 'single' ? [confirmState.id] : confirmState.ids;
+    const matched = targetIds
+      .map((id) => items.find((it) => it.id === id) ?? (drawerItem?.id === id ? drawerItem : undefined))
+      .filter((it): it is AdminFileItem => Boolean(it));
+
+    const count = targetIds.length;
+    const ages = matched.map((it) => it.retention?.ageDays ?? computeClientAgeDays(it.created_at));
+    const ageSummary =
+      ages.length === 0
+        ? 'Unknown'
+        : ages.length === 1
+        ? `${ages[0]} day(s) old`
+        : `${Math.min(...ages)} to ${Math.max(...ages)} day(s) old`;
+
+    const retTypes = Array.from(
+      new Set(matched.map((it) => it.retention?.retentionType ?? it.retention_type ?? 'legacy'))
+    );
+    const retentionSummary =
+      retTypes.length === 0
+        ? 'Unknown'
+        : retTypes.map((rt) => formatRetentionPeriodLabel(rt)).join(' / ');
+    const hasLongItem = retTypes.includes('long');
+
+    return {
+      count,
+      description:
+        `Items to delete: ${count}\n` +
+        `Age: ${ageSummary}\n` +
+        `Retention period: ${retentionSummary}\n\n` +
+        'This permanently removes the item(s) and disables their QR short links. This action cannot be undone.',
+      warningText: hasLongItem
+        ? 'This data is meant to be stored for at least 3 months and at most 6 months. Are you sure you want to delete it?'
+        : undefined,
+    };
+  }, [confirmState, items, drawerItem]);
 
   return (
     <div className="space-y-5 pb-14">
+      {/* Retention Section Tabs */}
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Retention sections">
+        {RETENTION_SECTIONS.map((sec) => {
+          const active = retentionSection === sec.id;
+          return (
+            <button
+              key={sec.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => {
+                setRetentionSection(sec.id);
+                setPage(1);
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                active
+                  ? 'bg-[#0A1832] text-[#E8B94F] border-[#D9A441]/50 dark:bg-[#E8B94F] dark:text-[#0B0B0F]'
+                  : 'bg-[var(--rc-surface-low)] text-[var(--rc-text-muted)] border-[var(--rc-border)] hover:text-[var(--rc-text)]'
+              }`}
+            >
+              {sec.label}
+            </button>
+          );
+        })}
+      </div>
       {/* Floating Glass Filter Bar */}
       <div className="rc-card p-4">
         <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3">
@@ -430,6 +530,7 @@ export function AdminFilesSection({
               <option value="document">Document</option>
               <option value="video">Video</option>
               <option value="link">Link</option>
+              <option value="text">Text</option>
             </select>
 
             <select
@@ -545,7 +646,8 @@ export function AdminFilesSection({
                       <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </th>
-                  <th className="py-3.5 px-3 min-w-[240px]">Name / Target</th>
+                  <th className="py-3.5 px-3">Source</th>
+                  <th className="py-3.5 px-3 min-w-[220px]">Name / Target</th>
                   <th className="py-3.5 px-3 text-right">
                     <button
                       type="button"
@@ -572,10 +674,12 @@ export function AdminFilesSection({
                       onClick={() => toggleSort('created_at')}
                       className="inline-flex items-center gap-1 hover:text-[var(--rc-text)] cursor-pointer uppercase"
                     >
-                      Created
+                      Upload Date
                       <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </th>
+                  <th className="py-3.5 px-3">Age / Expiry</th>
+                  <th className="py-3.5 px-3 text-center">Protection</th>
                   <th className="py-3.5 px-3 text-center">
                     <button
                       type="button"
@@ -594,7 +698,7 @@ export function AdminFilesSection({
                 {loading && items.length === 0 ? (
                   [1, 2, 3, 4, 5].map((n) => (
                     <tr key={n} className="animate-pulse">
-                      <td colSpan={9} className="py-3 px-4">
+                      <td colSpan={11} className="py-3 px-4">
                         <div className="h-6 bg-[var(--rc-surface-high)] rounded-lg w-full" />
                       </td>
                     </tr>
@@ -602,7 +706,11 @@ export function AdminFilesSection({
                 ) : (
                   items.map((item) => {
                   const shortUrl = `${API_BASE_URL}/f/${encodeURIComponent(item.id)}`;
-                  const { label, Icon, tone } = getTypeMeta(item.type);
+                  const { label, Icon, tone } = getTypeMeta(item.type, item.source_tab);
+                  const sourceLabel = formatSourceTabLabel(item.source_tab, item.type);
+                  const ageDays = item.retention?.ageDays ?? computeClientAgeDays(item.created_at);
+                  const daysLeft = item.retention?.daysLeft ?? null;
+                  const isProtected = item.retention?.isProtected ?? ageDays < 7;
                   const isSelected = selectedIds.has(item.id);
                   return (
                     <tr
@@ -632,10 +740,15 @@ export function AdminFilesSection({
                           <span>{label}</span>
                         </span>
                       </td>
-                      <td className="py-3 px-3 max-w-[290px]">
-                        <div className="min-w-0" title={item.original_name || item.target_url || ''}>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[var(--rc-surface-high)] text-[11px] font-semibold text-[var(--rc-text)]">
+                          {sourceLabel}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 max-w-[260px]">
+                        <div className="min-w-0" title={item.original_name || item.target_url || item.text_content || ''}>
                           <div className="font-medium text-[var(--rc-text)] truncate">
-                            {item.original_name || item.target_url || '-'}
+                            {item.original_name || item.target_url || item.text_content || '-'}
                           </div>
                           <div className="font-mono text-[11px] text-[var(--rc-text-muted)] truncate">
                             {shortUrl}
@@ -649,7 +762,28 @@ export function AdminFilesSection({
                         {(item.access_count ?? 0).toLocaleString()}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap font-mono text-[11px] text-[var(--rc-text-muted)]">
-                        {new Date(item.created_at).toLocaleString()}
+                        {new Date(item.created_at).toLocaleDateString()}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap font-mono text-[11px]">
+                        <div className="text-[var(--rc-text)]">{ageDays}d old</div>
+                        <div className="text-[10px] text-[var(--rc-text-muted)]">
+                          {daysLeft === null
+                            ? 'Never expires'
+                            : daysLeft === 0
+                            ? 'Expired'
+                            : `${daysLeft}d left`}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-center whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full font-mono text-[10px] font-bold uppercase tracking-wider ${
+                            isProtected
+                              ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {isProtected ? 'Protected' : 'Eligible'}
+                        </span>
                       </td>
                       <td className="py-3 px-3 text-center whitespace-nowrap">
                         <span
@@ -1050,7 +1184,11 @@ export function AdminFilesSection({
             ? `Delete ${confirmState.ids.length} Selected Item(s)?`
             : `Delete Item ${confirmState?.id ?? ''}?`
         }
-        description="This permanently removes the file from R2 storage (if applicable) and disables the QR short link. This action cannot be undone."
+        description={
+          confirmDialogDetails?.description ??
+          'This permanently removes the file from R2 storage (if applicable) and disables the QR short link. This action cannot be undone.'
+        }
+        warningText={confirmDialogDetails?.warningText}
         confirmLabel="Delete Permanently"
         requireWord={confirmState?.mode === 'bulk' && confirmState.ids.length > 1 ? 'DELETE' : undefined}
         loading={deleting}

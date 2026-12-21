@@ -237,10 +237,10 @@ describe('Multi-file Bundles ("Overall" QR tab)', () => {
     );
     const bundle = (await bundleRes.json()) as { id: string };
 
-    // Age f1 past the 7-day protection window and simulate storage above trigger
-    const tenDaysAgo = Date.now() - 10 * 24 * 60 * 60 * 1000;
+    // Age f1 past the 90-day protection window for Overall ("long") bundles and simulate storage above trigger
+    const ninetyFiveDaysAgo = Date.now() - 95 * 24 * 60 * 60 * 1000;
     await env.DB.prepare('UPDATE links_files SET created_at = ? WHERE id = ?')
-      .bind(tenDaysAgo, f1.body.id)
+      .bind(ninetyFiveDaysAgo, f1.body.id)
       .run();
     await env.DB.prepare('UPDATE storage_stats SET total_bytes = ? WHERE id = 1')
       .bind(Math.floor(STORAGE_LIMIT_BYTES * 0.92))

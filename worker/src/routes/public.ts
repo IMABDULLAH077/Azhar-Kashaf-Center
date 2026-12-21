@@ -30,9 +30,14 @@ import {
   runStorageCleanup,
 } from '../services/cleanup';
 import { recordDailyStorageSnapshot, recordItemAccess } from '../services/analytics';
-import { renderStatusHtml } from '../views/statusPages';
+import { renderStatusHtml, renderTextQrHtml } from '../views/statusPages';
 import { renderOfficeViewerHtml, type OfficeExtension } from '../views/officeViewer';
 import { renderBundlePageHtml } from '../views/bundlePage';
+import {
+  MAX_TEXT_QR_LENGTH,
+  normalizeSourceTab,
+  resolveRetentionTypeForSourceTab,
+} from '../config/retention';
 
 const BUNDLE_MAX_FILES = 5;
 const BUNDLE_MAX_TOTAL_BYTES = 25 * 1024 * 1024; // 25 MB total per bundle
@@ -362,9 +367,9 @@ export function createPublicRoutes() {
     await c.env.DB
       .prepare(
         `INSERT INTO links_files (
-          id, type, original_name, mime_type, size_bytes, r2_key, target_url,
+          id, type, source_tab, retention_type, original_name, mime_type, size_bytes, r2_key, target_url,
           created_at, delete_token_hash, status, removed_reason
-        ) VALUES (?, 'link', NULL, NULL, 0, NULL, ?, ?, ?, 'active', NULL)`
+        ) VALUES (?, 'link', 'link', 'short', NULL, NULL, 0, NULL, ?, ?, ?, 'active', NULL)`
       )
       .bind(id, validated.url, now, deleteTokenHash)
       .run();
@@ -373,8 +378,90 @@ export function createPublicRoutes() {
       {
         id,
         type: 'link',
+        sourceTab: 'link',
+        retentionType: 'short',
         shortUrl: buildShortUrl(c.req.url, id),
         targetUrl: validated.url,
+        deleteToken,
+        createdAt: now,
+      },
+      201
+    );
+  });
+
+  // 1b. Store Text QR record (no file upload, "long" retention: 90-180 days)
+  app.post('/api/text', async (c) => {
+    const ip = getClientIp(c.req.raw);
+    const rate = await checkRateLimit({
+      db: c.env.DB,
+      key: `link:${ip}`,
+      limit: 30,
+      windowMs: HOUR_MS,
+    });
+
+    if (!rate.allowed) {
+      return c.json(
+        { error: `Too many requests. Please wait ${rate.retryAfterSeconds}s and try again.` },
+        429
+      );
+    }
+
+    let body: { text?: unknown; turnstileToken?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'Invalid JSON request body.' }, 400);
+    }
+
+    const turnstileToken = (body.turnstileToken ?? '').trim();
+    if (turnstileToken.length > 0) {
+      const turnstile = await verifyTurnstileToken({
+        token: turnstileToken,
+        secretKey: c.env.TURNSTILE_SECRET_KEY,
+        remoteIp: ip,
+      });
+      if (!turnstile.ok) {
+        return c.json({ error: turnstile.error ?? 'Security check failed.' }, 403);
+      }
+    }
+
+    if (typeof body.text !== 'string') {
+      return c.json({ error: 'Text content is required.' }, 400);
+    }
+    const text = body.text.trim();
+    if (text.length === 0) {
+      return c.json({ error: 'Please enter some text before generating a QR code.' }, 400);
+    }
+    if (text.length > MAX_TEXT_QR_LENGTH) {
+      return c.json(
+        { error: `Text must be ${MAX_TEXT_QR_LENGTH} characters or fewer (currently ${text.length}).` },
+        400
+      );
+    }
+
+    const id = await allocateUniqueId(c.env.DB);
+    const deleteToken = generateRandomToken(32);
+    const deleteTokenHash = await sha256Hex(deleteToken);
+    const now = Date.now();
+
+    await c.env.DB
+      .prepare(
+        `INSERT INTO links_files (
+          id, type, source_tab, retention_type, original_name, mime_type, size_bytes, r2_key, target_url, text_content,
+          created_at, delete_token_hash, status, removed_reason
+        ) VALUES (?, 'link', 'text', 'long', NULL, 'text/plain', 0, NULL, NULL, ?, ?, ?, 'active', NULL)`
+      )
+      .bind(id, text, now, deleteTokenHash)
+      .run();
+
+    return c.json(
+      {
+        id,
+        type: 'text',
+        sourceTab: 'text',
+        retentionType: 'long',
+        shortUrl: buildShortUrl(c.req.url, id),
+        text,
         deleteToken,
         createdAt: now,
       },
@@ -395,6 +482,7 @@ export function createPublicRoutes() {
       sizeBytes?: number;
       category?: string;
       mimeType?: string;
+      sourceTab?: string;
     } = {};
     try {
       body = await c.req.json();
@@ -462,7 +550,10 @@ export function createPublicRoutes() {
         stats = await getStorageStats(c.env.DB);
         if (stats.total_bytes + rawSize > HARD_STOP_BYTES) {
           return c.json(
-            { error: 'Storage is currently full and cannot accommodate this file even after cleanup.' },
+            {
+              error:
+                'Storage is full and no eligible files can be removed (remaining files are within their minimum retention period). Please try again later or contact the admin.',
+            },
             507
           );
         }
@@ -476,15 +567,30 @@ export function createPublicRoutes() {
       const expiresAt = now + RESERVATION_TTL_MS;
       const safeName = sanitizeDisplayFilename(rawFilename);
       const mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim().slice(0, 120) || null : null;
+      const reserveSourceTab = normalizeSourceTab(
+        body.sourceTab ?? c.req.header('X-Source-Tab'),
+        metaCheck.category
+      );
 
       await c.env.DB
         .prepare(
           `INSERT INTO upload_reservations (
             id, token_hash, source_id, expires_at, used_at,
-            status, file_name, mime_type, size_bytes, category, delete_token_hash, created_at
-          ) VALUES (?, ?, NULL, ?, NULL, 'reserved', ?, ?, ?, ?, ?, ?)`
+            status, file_name, mime_type, size_bytes, category, source_tab, delete_token_hash, created_at
+          ) VALUES (?, ?, NULL, ?, NULL, 'reserved', ?, ?, ?, ?, ?, ?, ?)`
         )
-        .bind(id, uploadTokenHash, expiresAt, safeName, mimeType, rawSize, metaCheck.category, deleteTokenHash, now)
+        .bind(
+          id,
+          uploadTokenHash,
+          expiresAt,
+          safeName,
+          mimeType,
+          rawSize,
+          metaCheck.category,
+          reserveSourceTab,
+          deleteTokenHash,
+          now
+        )
         .run();
 
       return c.json(
@@ -551,12 +657,17 @@ export function createPublicRoutes() {
     const tokenHash = await sha256Hex(reserveToken);
     const expiresAt = now + RESERVATION_TTL_MS;
 
+    const legacySourceTab = normalizeSourceTab(
+      body.sourceTab ?? c.req.header('X-Source-Tab') ?? (sourceId ? 'edit_qr' : 'document'),
+      'document'
+    );
+
     await c.env.DB
       .prepare(
-        `INSERT INTO upload_reservations (id, token_hash, source_id, expires_at, used_at, status, created_at)
-         VALUES (?, ?, ?, ?, NULL, 'reserved', ?)`
+        `INSERT INTO upload_reservations (id, token_hash, source_id, expires_at, used_at, status, source_tab, created_at)
+         VALUES (?, ?, ?, ?, NULL, 'reserved', ?, ?)`
       )
-      .bind(id, tokenHash, sourceId || null, expiresAt, now)
+      .bind(id, tokenHash, sourceId || null, expiresAt, legacySourceTab, now)
       .run();
 
     return c.json(
@@ -691,11 +802,12 @@ export function createPublicRoutes() {
 
     let resolvedReservedId = reservedId;
     let reservedDeleteTokenHash: string | null = null;
+    let reservedSourceTab: string | null = null;
     if (reservedId) {
       const [reservation, existingFile, incomingHash] = await Promise.all([
         c.env.DB
           .prepare(
-            'SELECT id, token_hash, expires_at, used_at, status, delete_token_hash, category FROM upload_reservations WHERE id = ? COLLATE NOCASE'
+            'SELECT id, token_hash, expires_at, used_at, status, delete_token_hash, category, source_tab FROM upload_reservations WHERE id = ? COLLATE NOCASE'
           )
           .bind(reservedId)
           .first<{
@@ -706,6 +818,7 @@ export function createPublicRoutes() {
             status: string | null;
             delete_token_hash: string | null;
             category: string | null;
+            source_tab: string | null;
           }>(),
         c.env.DB
           .prepare('SELECT 1 FROM links_files WHERE id = ? COLLATE NOCASE')
@@ -736,6 +849,7 @@ export function createPublicRoutes() {
       }
       resolvedReservedId = reservation.id;
       reservedDeleteTokenHash = reservation.delete_token_hash ?? null;
+      reservedSourceTab = reservation.source_tab ?? null;
     } else if (convertedUploadTicket) {
       const secret = getConvertedTicketSecret(c.env);
       const checkedTicket =
@@ -810,7 +924,10 @@ export function createPublicRoutes() {
         if (stats.total_bytes + declaredSize > HARD_STOP_BYTES) {
           if (restReader) await restReader.cancel().catch(() => {});
           return c.json(
-            { error: 'Storage is currently full and cannot accommodate this file even after cleanup.' },
+            {
+              error:
+                'Storage is full and no eligible files can be removed (remaining files are within their minimum retention period). Please try again later or contact the admin.',
+            },
             507
           );
         }
@@ -997,16 +1114,33 @@ export function createPublicRoutes() {
       }
     }
 
+    const uploadSourceTab = normalizeSourceTab(
+      c.req.header('X-Source-Tab') ?? reservedSourceTab ?? (c.req.header('X-Reserve-Next') === '1' ? 'edit_qr' : null),
+      category
+    );
+    const uploadRetentionType = resolveRetentionTypeForSourceTab(uploadSourceTab);
+
     // Record in D1 & update running storage ledger atomically (and delete finished reservation so cleanup can never touch it)
     const commitStatements: D1PreparedStatement[] = [
       c.env.DB
         .prepare(
           `INSERT INTO links_files (
-            id, type, original_name, mime_type, size_bytes, r2_key, target_url,
+            id, type, source_tab, retention_type, original_name, mime_type, size_bytes, r2_key, target_url,
             created_at, delete_token_hash, status, removed_reason
-          ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, 'active', NULL)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'active', NULL)`
         )
-        .bind(id, category, safeName, validation.meta.mimeType, actualSize, r2Key, now, deleteTokenHash),
+        .bind(
+          id,
+          category,
+          uploadSourceTab,
+          uploadRetentionType,
+          safeName,
+          validation.meta.mimeType,
+          actualSize,
+          r2Key,
+          now,
+          deleteTokenHash
+        ),
       c.env.DB
         .prepare('UPDATE storage_stats SET total_bytes = total_bytes + ? WHERE id = 1')
         .bind(actualSize),
@@ -1046,8 +1180,8 @@ export function createPublicRoutes() {
       const nextExpiresAt = now + RESERVATION_TTL_MS;
       await c.env.DB
         .prepare(
-          `INSERT INTO upload_reservations (id, token_hash, source_id, expires_at, used_at, status, created_at)
-           VALUES (?, ?, ?, ?, NULL, 'reserved', ?)`
+          `INSERT INTO upload_reservations (id, token_hash, source_id, expires_at, used_at, status, source_tab, created_at)
+           VALUES (?, ?, ?, ?, NULL, 'reserved', 'edit_qr', ?)`
         )
         .bind(nextId, nextTokenHash, id, nextExpiresAt, now)
         .run();
@@ -1063,6 +1197,8 @@ export function createPublicRoutes() {
       {
         id,
         type: category,
+        sourceTab: uploadSourceTab,
+        retentionType: uploadRetentionType,
         originalName: safeName,
         mimeType: validation.meta.mimeType,
         sizeBytes: actualSize,
@@ -1458,6 +1594,37 @@ export function createPublicRoutes() {
       );
     }
 
+    if (row.source_tab === 'text' && row.text_content !== null && row.text_content !== undefined) {
+      if (isRawRoute) {
+        return c.text(row.text_content, 200, {
+          'Cache-Control': 'public, max-age=0, s-maxage=300, must-revalidate',
+          'X-Content-Type-Options': 'nosniff',
+        });
+      }
+      const reportUrl = homeUrl !== '/' ? `${homeUrl.replace(/\/$/, '')}/report?id=${encodeURIComponent(row.id)}` : '';
+      const html = renderTextQrHtml({
+        text: row.text_content,
+        appName,
+        homeUrl,
+        reportUrl,
+      });
+      const response = new Response(html, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'public, max-age=0, s-maxage=300, must-revalidate',
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+          'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'strict-origin-when-cross-origin',
+        },
+      });
+      if (cache && isGet && !rangeHeader && !downloadMode && !rawMode) {
+        await runInBackground(c, cache.put(canonicalCacheUrl, response.clone()));
+      }
+      await runInBackground(c, recordItemAccess(c.env.DB, row.id));
+      return response;
+    }
+
     if (row.type === 'link') {
       if (isRawRoute) {
         return c.text('File not found', 404);
@@ -1807,8 +1974,8 @@ export function createPublicRoutes() {
     const stmts: D1PreparedStatement[] = [
       c.env.DB
         .prepare(
-          `INSERT INTO bundles (id, delete_token_hash, file_count, total_bytes, created_at, status)
-           VALUES (?, ?, ?, ?, ?, 'active')`
+          `INSERT INTO bundles (id, delete_token_hash, file_count, total_bytes, created_at, status, source_tab, retention_type)
+           VALUES (?, ?, ?, ?, ?, 'active', 'overall', 'long')`
         )
         .bind(bundleId, deleteTokenHash, orderedRows.length, totalBytes, now),
     ];
@@ -1820,7 +1987,12 @@ export function createPublicRoutes() {
             `INSERT INTO bundle_items (bundle_id, file_id, sort_order)
              VALUES (?, ?, ?)`
           )
-          .bind(bundleId, row.id, idx)
+          .bind(bundleId, row.id, idx),
+        c.env.DB
+          .prepare(
+            `UPDATE links_files SET source_tab = 'overall', retention_type = 'long' WHERE id = ?`
+          )
+          .bind(row.id)
       );
     });
 

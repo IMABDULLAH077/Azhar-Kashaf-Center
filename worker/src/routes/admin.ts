@@ -11,6 +11,7 @@ import type {
 } from '../types';
 import { buildAdminAnalytics, recordDailyStorageSnapshot } from '../services/analytics';
 import { GEMINI_MODEL_CONFIG } from '../config/geminiModels';
+import { computeRetentionStatus, RETENTION_RULES } from '../config/retention';
 import {
   constantTimeEqualStr,
   createSessionToken,
@@ -851,6 +852,7 @@ export function createAdminRoutes() {
       retentionDocumentDays: stats.retention_document_days,
       retentionVideoDays: stats.retention_video_days,
       retentionLinkDays: stats.retention_link_days,
+      retentionRules: RETENTION_RULES,
       countsByType,
       oldestActiveFileDate: oldestFile?.created_at ?? null,
       unresolvedReportsCount: unresolvedReports?.cnt ?? 0,
@@ -871,6 +873,8 @@ export function createAdminRoutes() {
   app.get('/files', async (c) => {
     const q = (c.req.query('q') ?? '').trim();
     const typeFilter = (c.req.query('type') ?? '').trim();
+    const retentionTypeFilter = (c.req.query('retentionType') ?? '').trim();
+    const sourceTabFilter = (c.req.query('sourceTab') ?? '').trim();
     const statusFilter = (c.req.query('status') ?? '').trim();
     const sortByRaw = (c.req.query('sortBy') ?? 'created_at').trim();
     const sortDirRaw = (c.req.query('sortDir') ?? 'desc').trim().toLowerCase();
@@ -899,9 +903,24 @@ export function createAdminRoutes() {
     const conditions: string[] = [];
     const bindings: (string | number)[] = [];
 
-    if (typeFilter && ['link', 'image', 'document', 'video'].includes(typeFilter)) {
+    if (typeFilter === 'text') {
+      conditions.push("source_tab = 'text'");
+    } else if (typeFilter === 'link') {
+      conditions.push("type = 'link' AND source_tab != 'text'");
+    } else if (typeFilter && ['image', 'document', 'video'].includes(typeFilter)) {
       conditions.push('type = ?');
       bindings.push(typeFilter);
+    }
+    if (retentionTypeFilter && ['long', 'short', 'legacy'].includes(retentionTypeFilter)) {
+      conditions.push('retention_type = ?');
+      bindings.push(retentionTypeFilter);
+    }
+    if (
+      sourceTabFilter &&
+      ['overall', 'text', 'link', 'image', 'document', 'edit_qr', 'legacy'].includes(sourceTabFilter)
+    ) {
+      conditions.push('source_tab = ?');
+      bindings.push(sourceTabFilter);
     }
     if (statusFilter && ['active', 'removed', 'blocked'].includes(statusFilter)) {
       conditions.push('status = ?');
@@ -916,9 +935,9 @@ export function createAdminRoutes() {
       bindings.push(dateTo);
     }
     if (q) {
-      conditions.push('(id LIKE ? OR original_name LIKE ? OR target_url LIKE ?)');
+      conditions.push('(id LIKE ? OR original_name LIKE ? OR target_url LIKE ? OR text_content LIKE ?)');
       const like = `%${q}%`;
-      bindings.push(like, like, like);
+      bindings.push(like, like, like, like);
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -931,7 +950,7 @@ export function createAdminRoutes() {
     // Explicitly project ONLY safe fields (NEVER r2_key or delete_token_hash)
     const rows = await c.env.DB
       .prepare(
-        `SELECT id, type, original_name, mime_type, size_bytes, target_url, created_at, status, removed_reason, access_count, last_accessed_at
+        `SELECT id, type, source_tab, retention_type, original_name, mime_type, size_bytes, target_url, text_content, created_at, status, removed_reason, access_count, last_accessed_at
          FROM links_files
          ${where}
          ORDER BY ${sortColumn} ${sortDir}, id DESC
@@ -940,8 +959,14 @@ export function createAdminRoutes() {
       .bind(...bindings, pageSize, offset)
       .all<Omit<LinkFileRow, 'r2_key' | 'delete_token_hash'>>();
 
+    const now = Date.now();
+    const items = (rows.results ?? []).map((row) => ({
+      ...row,
+      retention: computeRetentionStatus(row.retention_type, row.created_at, now),
+    }));
+
     return c.json({
-      items: rows.results ?? [],
+      items,
       total: countRow?.total ?? 0,
       page,
       pageSize,
@@ -949,11 +974,15 @@ export function createAdminRoutes() {
   });
 
   app.post('/files/bulk-delete', async (c) => {
-    let body: { ids?: unknown };
+    let body: { ids?: unknown; confirmed?: unknown };
     try {
       body = await c.req.json();
     } catch {
       return c.json({ error: 'Invalid JSON request body.' }, 400);
+    }
+
+    if (body.confirmed !== true) {
+      return c.json({ error: 'Explicit delete confirmation is required.' }, 400);
     }
 
     if (!Array.isArray(body.ids) || body.ids.length === 0 || body.ids.length > 50) {
@@ -1025,6 +1054,18 @@ export function createAdminRoutes() {
   });
 
   app.delete('/f/:id', async (c) => {
+    let bodyConfirmed = false;
+    try {
+      const body = (await c.req.json()) as { confirmed?: unknown } | null;
+      bodyConfirmed = body?.confirmed === true;
+    } catch {
+      // Allow confirmation via header when DELETE has no body
+    }
+    const headerConfirmed = c.req.header('X-Confirm-Delete') === 'true';
+    if (!bodyConfirmed && !headerConfirmed) {
+      return c.json({ error: 'Explicit delete confirmation is required.' }, 400);
+    }
+
     const rawId = c.req.param('id').trim();
     const row = await c.env.DB
       .prepare('SELECT id, r2_key, size_bytes, status FROM links_files WHERE id = ? COLLATE NOCASE')

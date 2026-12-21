@@ -1,14 +1,15 @@
-import type { Env, ItemType, StorageStatsRow } from '../types';
+import type { Env, ItemType, RetentionType, StorageStatsRow } from '../types';
+import { DAY_MS, RETENTION_RULES } from '../config/retention';
 import { recordDailyStorageSnapshot } from './analytics';
 import { buildStorageAlertEmail, sendEmail } from './email';
 
 export const STORAGE_LIMIT_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB
 export const HARD_STOP_BYTES = Math.floor(9.5 * 1024 * 1024 * 1024); // 9.5 GiB
-export const NEW_FILE_PROTECTION_MS = 7 * 24 * 60 * 60 * 1000; // 7 days in ms
+export const NEW_FILE_PROTECTION_MS = RETENTION_RULES.short.minDays * DAY_MS; // 7 days in ms
+export const LONG_FILE_PROTECTION_MS = RETENTION_RULES.long.minDays * DAY_MS; // 90 days in ms
 export const MAX_CLEANUP_FILES_PER_RUN = 20;
 const LOCK_DURATION_MS = 5 * 60 * 1000;
 const BATCH_SIZE = 20;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface CleanupResult {
   ran: boolean;
@@ -16,6 +17,7 @@ export interface CleanupResult {
   filesFailed?: number;
   bytesFreed: number;
   totalAfter: number;
+  skippedProtectedCount?: number;
   note?: string | null;
   skippedReason?: string;
 }
@@ -47,6 +49,7 @@ export interface CleanupPreviewResult {
   wouldTriggerFifo: boolean;
   retentionCount: number;
   fifoCount: number;
+  skippedProtectedCount: number;
   totalFilesToDelete: number;
   totalBytesToFree: number;
   projectedTotalAfter: number;
@@ -78,27 +81,53 @@ export async function getStorageStats(db: D1Database): Promise<StorageStatsRow> 
   };
 }
 
-function resolveRetentionCutoffs(stats: StorageStatsRow, now: number): Array<{ type: ItemType; cutoff: number; reason: string }> {
-  const rules: Array<{ type: ItemType; cutoff: number; reason: string }> = [];
-  if (stats.retention_image_days && stats.retention_image_days > 0) {
-    rules.push({ type: 'image', cutoff: now - stats.retention_image_days * DAY_MS, reason: 'retention_expired' });
+function resolveFixedExpiryCutoffs(now: number): Array<{
+  retentionType: RetentionType;
+  cutoff: number;
+  reason: string;
+}> {
+  const rules: Array<{ retentionType: RetentionType; cutoff: number; reason: string }> = [];
+  if (RETENTION_RULES.short.autoExpire && RETENTION_RULES.short.maxDays !== null) {
+    rules.push({
+      retentionType: 'short',
+      cutoff: now - RETENTION_RULES.short.maxDays * DAY_MS,
+      reason: 'retention_expired',
+    });
   }
-  if (stats.retention_document_days && stats.retention_document_days > 0) {
-    rules.push({ type: 'document', cutoff: now - stats.retention_document_days * DAY_MS, reason: 'retention_expired' });
-  }
-  if (stats.retention_video_days && stats.retention_video_days > 0) {
-    rules.push({ type: 'video', cutoff: now - stats.retention_video_days * DAY_MS, reason: 'retention_expired' });
-  }
-  if (stats.retention_link_days && stats.retention_link_days > 0) {
-    rules.push({ type: 'link', cutoff: now - stats.retention_link_days * DAY_MS, reason: 'link_expired' });
-  } else if (stats.expire_links_months && stats.expire_links_months > 0) {
-    rules.push({ type: 'link', cutoff: now - stats.expire_links_months * 30 * DAY_MS, reason: 'link_expired' });
+  if (RETENTION_RULES.long.autoExpire && RETENTION_RULES.long.maxDays !== null) {
+    rules.push({
+      retentionType: 'long',
+      cutoff: now - RETENTION_RULES.long.maxDays * DAY_MS,
+      reason: 'retention_expired',
+    });
   }
   return rules;
 }
 
+async function countProtectedActiveFiles(db: D1Database, now: number, excludeId = ''): Promise<number> {
+  const shortCutoff = now - RETENTION_RULES.short.minDays * DAY_MS;
+  const longCutoff = now - RETENTION_RULES.long.minDays * DAY_MS;
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM links_files
+       WHERE status = 'active'
+         AND size_bytes > 0
+         AND r2_key IS NOT NULL
+         AND id != ?
+         AND (
+           created_at <= 0
+           OR (retention_type = 'long' AND created_at >= ?)
+           OR (retention_type != 'long' AND created_at >= ?)
+         )`
+    )
+    .bind(excludeId, longCutoff, shortCutoff)
+    .first<{ cnt: number }>();
+  return row?.cnt ?? 0;
+}
+
 /**
- * Dry-run preview of files/links that would be deleted by retention rules and/or FIFO cleanup.
+ * Dry-run preview of files/links that would be deleted by fixed expiry rules and/or FIFO cleanup.
  * Makes zero changes to R2 or D1.
  */
 export async function previewStorageCleanup(
@@ -115,17 +144,17 @@ export async function previewStorageCleanup(
   let retentionCount = 0;
   let retentionFreed = 0;
 
-  const rules = resolveRetentionCutoffs(stats, now);
+  const rules = resolveFixedExpiryCutoffs(now);
   for (const rule of rules) {
     const res = await db
       .prepare(
         `SELECT id, type, original_name, target_url, size_bytes, created_at
          FROM links_files
-         WHERE status = 'active' AND type = ? AND created_at < ?
+         WHERE status = 'active' AND retention_type = ? AND created_at > 0 AND created_at < ?
          ORDER BY created_at ASC, id ASC
          LIMIT 200`
       )
-      .bind(rule.type, rule.cutoff)
+      .bind(rule.retentionType, rule.cutoff)
       .all<Omit<CleanupPreviewItem, 'reason'>>();
 
     for (const row of res.results ?? []) {
@@ -142,24 +171,29 @@ export async function previewStorageCleanup(
   let fifoCount = 0;
   let fifoFreed = 0;
 
-  const fifoCutoff = now - NEW_FILE_PROTECTION_MS;
+  const shortCutoff = now - RETENTION_RULES.short.minDays * DAY_MS;
+  const longCutoff = now - RETENTION_RULES.long.minDays * DAY_MS;
 
   // Simulate FIFO cleanup from trigger (or manual force down to targetBytes when above targetBytes)
   if (simulatedTotal > targetBytes && (wouldTriggerFifo || simulatedTotal > triggerBytes)) {
-    const remainingBudget = Math.max(0, MAX_CLEANUP_FILES_PER_RUN - retentionCount);
+    const remainingBudget = Math.max(0, MAX_CLEANUP_FILES_PER_RUN);
     if (remainingBudget > 0) {
       const candidates = await db
         .prepare(
           `SELECT id, type, original_name, target_url, size_bytes, created_at
            FROM links_files
            WHERE status = 'active'
-             AND type IN ('image', 'document', 'video')
+             AND size_bytes > 0
+             AND r2_key IS NOT NULL
              AND created_at > 0
-             AND created_at < ?
+             AND (
+               (retention_type = 'long' AND created_at < ?)
+               OR (retention_type != 'long' AND created_at < ?)
+             )
            ORDER BY created_at ASC, id ASC
            LIMIT ?`
         )
-        .bind(fifoCutoff, remainingBudget)
+        .bind(longCutoff, shortCutoff, remainingBudget)
         .all<Omit<CleanupPreviewItem, 'reason'>>();
 
       for (const row of candidates.results ?? []) {
@@ -174,6 +208,7 @@ export async function previewStorageCleanup(
     }
   }
 
+  const skippedProtectedCount = await countProtectedActiveFiles(db, now);
   const totalBytesToFree = retentionFreed + fifoFreed;
   return {
     currentTotalBytes: stats.total_bytes,
@@ -182,6 +217,7 @@ export async function previewStorageCleanup(
     wouldTriggerFifo,
     retentionCount,
     fifoCount,
+    skippedProtectedCount,
     totalFilesToDelete: retentionCount + fifoCount,
     totalBytesToFree,
     projectedTotalAfter: Math.max(0, stats.total_bytes - totalBytesToFree),
@@ -398,7 +434,7 @@ export async function runStorageCleanup(params: {
   const stats = await getStorageStats(db);
   const triggerBytes = Math.floor((stats.trigger_pct / 100) * STORAGE_LIMIT_BYTES);
   const targetBytes = Math.floor((stats.target_pct / 100) * STORAGE_LIMIT_BYTES);
-  const retentionRules = trigger === 'daily' ? resolveRetentionCutoffs(stats, now) : [];
+  const retentionRules = trigger === 'daily' ? resolveFixedExpiryCutoffs(now) : [];
 
   if (!force && stats.total_bytes <= triggerBytes && retentionRules.length === 0) {
     return {
@@ -407,6 +443,7 @@ export async function runStorageCleanup(params: {
       filesFailed: 0,
       bytesFreed: 0,
       totalAfter: stats.total_bytes,
+      skippedProtectedCount: 0,
       skippedReason: 'below_trigger',
     };
   }
@@ -427,6 +464,7 @@ export async function runStorageCleanup(params: {
       filesFailed: 0,
       bytesFreed: 0,
       totalAfter: stats.total_bytes,
+      skippedProtectedCount: 0,
       skippedReason: 'locked',
     };
   }
@@ -435,24 +473,22 @@ export async function runStorageCleanup(params: {
   let totalDeleted = 0;
   let totalFailed = 0;
   let totalFreed = 0;
+  let skippedProtectedCount = 0;
   let note: string | null = null;
 
   try {
-    // 1. Apply per-type retention rules on daily cron (respecting MAX_CLEANUP_FILES_PER_RUN)
+    // 1. Apply fixed max-retention auto-expiry on daily cron (even if storage is not full)
     if (trigger === 'daily' && retentionRules.length > 0) {
       for (const rule of retentionRules) {
-        const remaining = MAX_CLEANUP_FILES_PER_RUN - totalDeleted - totalFailed;
-        if (remaining <= 0) break;
-
         const expired = await db
           .prepare(
             `SELECT id, original_name, r2_key, size_bytes, created_at
              FROM links_files
-             WHERE status = 'active' AND type = ? AND created_at > 0 AND created_at < ? AND id != ?
+             WHERE status = 'active' AND retention_type = ? AND created_at > 0 AND created_at < ? AND id != ?
              ORDER BY created_at ASC, id ASC
-             LIMIT ?`
+             LIMIT 100`
           )
-          .bind(rule.type, rule.cutoff, excludeId, remaining)
+          .bind(rule.retentionType, rule.cutoff, excludeId)
           .all<CleanupCandidateRow>();
 
         for (const item of expired.results ?? []) {
@@ -475,23 +511,30 @@ export async function runStorageCleanup(params: {
       }
     }
 
-    // 2. Process FIFO threshold cleanup if above triggerBytes (or forced)
-    const remainingBudget = MAX_CLEANUP_FILES_PER_RUN - totalDeleted - totalFailed;
+    // 2. Process FIFO threshold cleanup if above triggerBytes (or forced),
+    //    targeting only R2-backed files (size_bytes > 0) past their minimum retention.
+    skippedProtectedCount = await countProtectedActiveFiles(db, now, excludeId);
+    const remainingBudget = MAX_CLEANUP_FILES_PER_RUN;
     if (remainingBudget > 0 && runningTotal > targetBytes && (force || runningTotal > triggerBytes)) {
-      const fifoCutoff = now - NEW_FILE_PROTECTION_MS;
+      const shortCutoff = now - RETENTION_RULES.short.minDays * DAY_MS;
+      const longCutoff = now - RETENTION_RULES.long.minDays * DAY_MS;
       const candidates = await db
         .prepare(
           `SELECT id, original_name, r2_key, size_bytes, created_at
            FROM links_files
            WHERE status = 'active'
-             AND type IN ('image', 'document', 'video')
+             AND size_bytes > 0
+             AND r2_key IS NOT NULL
              AND id != ?
              AND created_at > 0
-             AND created_at < ?
+             AND (
+               (retention_type = 'long' AND created_at < ?)
+               OR (retention_type != 'long' AND created_at < ?)
+             )
            ORDER BY created_at ASC, id ASC
            LIMIT ?`
         )
-        .bind(excludeId, fifoCutoff, Math.min(BATCH_SIZE, remainingBudget))
+        .bind(excludeId, longCutoff, shortCutoff, Math.min(BATCH_SIZE, remainingBudget))
         .all<CleanupCandidateRow>();
 
       const rows = candidates.results ?? [];
@@ -505,7 +548,7 @@ export async function runStorageCleanup(params: {
       }
 
       if (toDelete.length === 0 && rows.length === 0) {
-        note = 'stopped_all_files_under_7_days';
+        note = 'stopped_all_files_protected';
       } else {
         for (const item of toDelete) {
           const outcome = await deleteSingleCleanupItem({
@@ -525,7 +568,7 @@ export async function runStorageCleanup(params: {
           }
         }
         if (runningTotal > targetBytes && rows.length < Math.min(BATCH_SIZE, remainingBudget)) {
-          note = 'stopped_all_files_under_7_days';
+          note = 'stopped_all_files_protected';
         }
       }
     }
@@ -555,6 +598,7 @@ export async function runStorageCleanup(params: {
     filesFailed: totalFailed,
     bytesFreed: totalFreed,
     totalAfter: runningTotal,
+    skippedProtectedCount,
     note,
   };
 }
